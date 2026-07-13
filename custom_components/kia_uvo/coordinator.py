@@ -8,7 +8,6 @@ from dataclasses import replace
 from typing import Any
 import datetime as dt
 from datetime import timedelta
-import traceback
 import logging
 import asyncio
 
@@ -41,7 +40,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.storage import Store
-from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
@@ -130,18 +128,16 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(
-                seconds=min(self.scan_interval, self.force_refresh_interval)
-            ),
+            update_interval=timedelta(seconds=self.scan_interval),
         )
         _LOGGER.debug(
             "%s - Polling configured: scan_interval=%ds, "
-            "force_refresh_interval=%ds, update_interval=%ds, "
+            "force_refresh_threshold=%ds, update_interval=%ds, "
             "no_force_refresh_hours=%d-%d",
             DOMAIN,
             self.scan_interval,
             self.force_refresh_interval,
-            min(self.scan_interval, self.force_refresh_interval),
+            self.scan_interval,
             self.no_force_refresh_hour_start,
             self.no_force_refresh_hour_finish,
         )
@@ -228,8 +224,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         """Update data via library. Called by update_coordinator periodically.
 
-        Allow to update for the first time without further checking
-        Allow force update, if time diff between latest update and `now` is greater than force refresh delta
+        Scheduled refreshes only re-check the manufacturer's cached state.
+        The force-refresh threshold is manual eligibility policy, not a schedule.
         """
         _LOGGER.debug(
             "%s - _async_update_data called, scan_interval=%ds, force_refresh_interval=%ds",
@@ -256,44 +252,13 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                 f"Token refresh failed, will retry in 60s: {err}",
                 retry_after=60,
             ) from err
-        current_hour = dt_util.now().hour
-
-        if (
-            (self.no_force_refresh_hour_start <= self.no_force_refresh_hour_finish)
-            and (
-                current_hour < self.no_force_refresh_hour_start
-                or current_hour >= self.no_force_refresh_hour_finish
-            )
-        ) or (
-            (self.no_force_refresh_hour_start >= self.no_force_refresh_hour_finish)
-            and (
-                current_hour < self.no_force_refresh_hour_start
-                and current_hour >= self.no_force_refresh_hour_finish
-            )
-        ):
-            try:
-                await self.hass.async_add_executor_job(
-                    self.vehicle_manager.check_and_force_update_vehicles,
-                    self.force_refresh_interval,
-                )
-            except Exception:
-                try:
-                    _LOGGER.exception(
-                        f"Force update failed, falling back to cached: {traceback.format_exc()}"
-                    )
-                    await self.hass.async_add_executor_job(
-                        self.vehicle_manager.update_all_vehicles_with_cached_state
-                    )
-                except Exception:
-                    _LOGGER.exception(f"Cached update failed: {traceback.format_exc()}")
-                    raise UpdateFailed(
-                        f"Error communicating with API: {traceback.format_exc()}"
-                    )
-
-        else:
+        try:
             await self.hass.async_add_executor_job(
                 self.vehicle_manager.update_all_vehicles_with_cached_state
             )
+        except Exception as err:
+            _LOGGER.exception("Cached vehicle update failed")
+            raise UpdateFailed(f"Error communicating with API: {err}") from err
 
         return self.data
 

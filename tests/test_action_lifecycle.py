@@ -16,6 +16,7 @@ from homeassistant.const import (
     CONF_PASSWORD,
     CONF_PIN,
     CONF_REGION,
+    CONF_SCAN_INTERVAL,
     CONF_USERNAME,
     EVENT_STATE_CHANGED,
 )
@@ -30,7 +31,14 @@ from hyundai_kia_connect_api.const import ORDER_STATUS, WINDOW_STATE
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.kia_uvo.action import VehicleActionOperation, VehicleActionStage
-from custom_components.kia_uvo.const import CONF_BRAND, CONF_TOKEN, DOMAIN
+from custom_components.kia_uvo.const import (
+    CONF_BRAND,
+    CONF_FORCE_REFRESH_INTERVAL,
+    CONF_NO_FORCE_REFRESH_HOUR_FINISH,
+    CONF_NO_FORCE_REFRESH_HOUR_START,
+    CONF_TOKEN,
+    DOMAIN,
+)
 
 
 class _ProgrammableVehicleManager:
@@ -95,6 +103,8 @@ class _ProgrammableVehicleManager:
         self.send_block_release: Event | None = None
         self.refresh_block_started: Event | None = None
         self.refresh_block_release: Event | None = None
+        self.cached_all_calls = 0
+        self.conditional_force_checks = 0
         self.send_error: Exception | None = None
         self.synchronize_cached_state = True
         self.requested_lock_targets: dict[str, bool] = {}
@@ -110,9 +120,10 @@ class _ProgrammableVehicleManager:
         return False
 
     def check_and_force_update_vehicles(self, _force_refresh_interval: int) -> None:
-        return None
+        self.conditional_force_checks += 1
 
     def update_all_vehicles_with_cached_state(self) -> None:
+        self.cached_all_calls += 1
         if self.refresh_block_started is not None:
             self.refresh_block_started.set()
             assert self.refresh_block_release is not None
@@ -239,6 +250,7 @@ async def _setup_entry(
     include_windows: bool = False,
     region: int = 4,
     climate_temperature_unit: str | None = "°C",
+    options: dict | None = None,
 ) -> MockConfigEntry:
     _ProgrammableVehicleManager.instances.clear()
     _ProgrammableVehicleManager.vehicle_ids_to_load = vehicle_ids
@@ -251,6 +263,7 @@ async def _setup_entry(
         unique_id="stable-existing-entry",
         version=2,
         data=_entry_data(region=region),
+        options=options or {},
     )
     entry.add_to_hass(hass)
     with patch(
@@ -260,6 +273,53 @@ async def _setup_entry(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     return entry
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {
+            CONF_NO_FORCE_REFRESH_HOUR_START: 0,
+            CONF_NO_FORCE_REFRESH_HOUR_FINISH: 23,
+        },
+    ],
+    ids=["allowed", "quiet-hours"],
+)
+async def test_periodic_refresh_is_always_cached_only(
+    hass, enable_custom_integrations, options: dict
+) -> None:
+    """A scheduled coordinator refresh never escalates stale data to force."""
+    entry = await _setup_entry(hass, options=options)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    coordinator = hass.data[DOMAIN][entry.unique_id]
+    manager.cached_all_calls = 0
+    manager.conditional_force_checks = 0
+    manager.vehicles["vehicle-123"].last_updated_at = datetime(
+        2026, 7, 12, tzinfo=timezone.utc
+    )
+
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert manager.cached_all_calls == 1
+    assert manager.conditional_force_checks == 0
+
+
+async def test_force_refresh_threshold_never_shortens_polling_interval(
+    hass, enable_custom_integrations
+) -> None:
+    """The force threshold is eligibility policy, not a second schedule."""
+    entry = await _setup_entry(
+        hass,
+        options={
+            CONF_SCAN_INTERVAL: 999,
+            CONF_FORCE_REFRESH_INTERVAL: 90,
+        },
+    )
+    coordinator = hass.data[DOMAIN][entry.unique_id]
+
+    assert coordinator.update_interval == timedelta(minutes=999)
 
 
 def test_public_operation_values_are_explicit_and_stable() -> None:
