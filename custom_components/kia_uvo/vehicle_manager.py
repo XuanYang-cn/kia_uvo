@@ -5,6 +5,7 @@ from __future__ import annotations
 from hyundai_kia_connect_api import Token, VehicleManager
 
 from .device_id import apply_cn_hyundai_device_id_fix
+from .window_compat import apply_cn_window_control_header_fix
 
 
 def create_vehicle_manager(
@@ -32,4 +33,5 @@ def create_vehicle_manager(
         token=token,
     )
     apply_cn_hyundai_device_id_fix(manager, region, brand)
+    apply_cn_window_control_header_fix(manager, region, brand)
     return manager
