@@ -11,7 +11,8 @@ from zipfile import ZipFile
 from awesomeversion import AwesomeVersion
 
 
-EXPECTED_VERSION = "3.6.1-cn.1"
+EXPECTED_VERSION = "3.6.1-cn.2"
+PREVIOUS_VERSION = "3.6.1-cn.1"
 EXPECTED_REQUIREMENT = "hyundai_kia_connect_api==4.23.1"
 
 
@@ -68,6 +69,7 @@ def test_release_artifact_is_deterministic_and_hacs_installable(
     assert manifest["domain"] == "kia_uvo"
     assert manifest["version"] == EXPECTED_VERSION
     assert AwesomeVersion(manifest["version"]) > AwesomeVersion("3.6.0")
+    assert AwesomeVersion(manifest["version"]) > AwesomeVersion(PREVIOUS_VERSION)
     assert manifest["requirements"] == [EXPECTED_REQUIREMENT]
 
 

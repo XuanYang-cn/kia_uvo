@@ -40,4 +40,4 @@ jobs:
             dist/kia_uvo.zip.sha256 \
             --verify-tag \
             --title "$GITHUB_REF_NAME" \
-            --notes "Audited personal fork based on upstream v3.6.0. Preserves the China Hyundai device-registration fix and pins the official hyundai_kia_connect_api at 4.23.1."
+            --notes "Audited v3.6.1-cn.2 personal fork based on upstream v3.6.0. Preserves the China Hyundai device-registration fix, adds a truthful per-vehicle action lifecycle with serialized commands, restart-safe status, and an explicit unsynchronized terminal state, and pins the official hyundai_kia_connect_api at 4.23.1."
