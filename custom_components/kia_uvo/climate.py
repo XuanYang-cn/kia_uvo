@@ -102,19 +102,19 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
     @property
     def temperature_unit(self) -> str:
         """Get the Cars Climate Control Temperature Unit."""
-        return self._vehicle_temperature_unit() or UnitOfTemperature.CELSIUS
-
-    def _vehicle_temperature_unit(self) -> UnitOfTemperature | None:
-        """Return a recognized manufacturer temperature unit, if available."""
-        try:
-            return UnitOfTemperature(self.vehicle._air_temperature_unit)
-        except (TypeError, ValueError):
-            return None
+        return (
+            self.coordinator.climate_temperature_unit(self.vehicle.id)
+            or UnitOfTemperature.CELSIUS
+        )
 
     @property
     def available(self) -> bool:
         """Fail closed when the manufacturer temperature unit is not usable."""
-        return super().available and self._vehicle_temperature_unit() is not None
+        return (
+            super().available
+            and self.vehicle.air_control_is_on is not None
+            and self.coordinator.climate_temperature_unit(self.vehicle.id) is not None
+        )
 
     @property
     def current_temperature(self) -> float | None:
