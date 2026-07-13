@@ -8,12 +8,12 @@ installed Home Assistant integration in place.
 - Upstream repository: `Hyundai-Kia-Connect/kia_uvo`
 - Audited upstream tag: `v3.6.0`
 - Audited upstream commit: `95ff5bc8bd0faf930349732a7aa8bcbf3193b7ed`
-- Planned fork release branch: `release/v3.6.1-cn.2`
-- Planned fork release tag: `v3.6.1-cn.2`
-- Manifest version: `3.6.1-cn.2`
+- Planned fork release branch: `release/v3.6.1-cn.3`
+- Planned fork release tag: `v3.6.1-cn.3`
+- Manifest version: `3.6.1-cn.3`
 - API dependency: official `hyundai_kia_connect_api==4.23.1`
 - HACS release asset: `kia_uvo.zip`
-- Release status: metadata prepared; no `v3.6.1-cn.2` tag, GitHub release,
+- Release status: metadata prepared; no `v3.6.1-cn.3` tag, GitHub release,
   HACS install, or Home Assistant deployment has been created by this commit.
 
 The China Hyundai workaround is intentionally separated from release metadata:
@@ -44,10 +44,23 @@ commits:
    `unsynchronized` terminal state instead of requiring consumers to interpret
    human-readable status text.
 
+Issue 06 adds truthful climate-control behavior as three separately reviewed
+commits:
+
+8. `d58ac8df815b5f5952ebf71c2c34670d08f846b7` — route climate start,
+   stop, and running temperature changes through the shared lifecycle, and only
+   synchronize against observable climate state and target temperature.
+9. `fa6c7d0183740c3b5a8ed246c32717274f7764a2` — centralize the supported
+   climate temperature ranges so validation and entity metadata cannot drift.
+10. `addc4e6dc65f7165b279c3599a43be5f62b1a657` — preserve the China API's
+    native Celsius semantics even when response unit metadata is misleading or
+    absent.
+
 Together they retain the `kia_uvo` directory, domain, config entry data, unique
 IDs, devices, and existing entity identity. The new action-status entity uses a
-stable per-vehicle unique ID without changing prior registry IDs. The local
-patch-level version `3.6.1-cn.2`
+stable per-vehicle unique ID without changing prior registry IDs. Climate
+control reuses that entity and adds no registry identity. The local patch-level
+version `3.6.1-cn.3`
 sorts above the upstream `3.6.0` baseline while still identifying its China
 fork lineage.
 
@@ -99,7 +112,10 @@ git cherry-pick \
   fba820726d11e4cdd2e0fe0a47980d4f92535233 \
   382b301a0b339480b4924ac994d6bc71cd7f593d \
   5fe4a53ac30a2faa7594fe0b3a14ac7b6e050bd6 \
-  231651adad9cb644aab26258888943fc96b567a3
+  231651adad9cb644aab26258888943fc96b567a3 \
+  d58ac8df815b5f5952ebf71c2c34670d08f846b7 \
+  fa6c7d0183740c3b5a8ed246c32717274f7764a2 \
+  addc4e6dc65f7165b279c3599a43be5f62b1a657
 ```
 
 Then review conflicts against the target API implementation, keep the official
@@ -119,10 +135,10 @@ The tag-triggered release workflow reruns verification and creates the GitHub
 release with `kia_uvo.zip` and its SHA-256 file:
 
 ```bash
-git push --set-upstream origin release/v3.6.1-cn.2
-git tag -a v3.6.1-cn.2 -m "KiaUvo v3.6.0 China action lifecycle 2"
-git push origin v3.6.1-cn.2
-gh release view v3.6.1-cn.2
+git push --set-upstream origin release/v3.6.1-cn.3
+git tag -a v3.6.1-cn.3 -m "KiaUvo v3.6.0 China climate lifecycle 3"
+git push origin v3.6.1-cn.3
+gh release view v3.6.1-cn.3
 ```
 
 If the workflow fails after the tag is published, fix the workflow on a new
@@ -134,17 +150,18 @@ test output in the Home Assistant operations repository before migration.
 
 ## Roll back
 
-Keep `v3.6.1-cn.1` immutable as the current installed healthy China-patched
-baseline until `v3.6.1-cn.2` is separately reviewed, published, installed, and
-validated. To roll back `v3.6.1-cn.2` after a future deployment:
+Keep `v3.6.1-cn.2` immutable as the current installed healthy lifecycle
+baseline until `v3.6.1-cn.3` is separately reviewed, published, installed, and
+validated. To roll back `v3.6.1-cn.3` after a future deployment:
 
 1. Confirm a full Home Assistant backup and an external copy of the currently
    installed integration exist.
-2. In HACS, select `v3.6.1-cn.1` from this fork and redownload it. Do not add the
+2. In HACS, select `v3.6.1-cn.2` from this fork and redownload it. Do not add the
    official repository alongside the fork; only one repository may own the
    `kia_uvo` domain.
 3. Restart Home Assistant and run its configuration check.
-4. Compare against the pre-migration health point: 49 registered entities, 47
-   loaded entities, and zero unavailable entities.
-5. Inspect KiaUvo logs. Do not execute a real vehicle command merely to prove
-   package rollback.
+4. Compare against the current baseline: 50 registered entities, 48 loaded
+   entities, 2 integration-disabled buttons, 1 unavailable entity, and 4
+   unknown entities. The action-status entity must remain present and idle.
+5. Inspect KiaUvo logs. Do not execute a real lock, climate, or other vehicle
+   command merely to prove package rollback.

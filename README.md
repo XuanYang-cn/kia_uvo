@@ -2,10 +2,11 @@
 
 > [!IMPORTANT]
 > This is a personal audited fork based on upstream `v3.6.0`. Its
-> next audited release is `v3.6.1-cn.2`; it keeps the official API dependency at
+> next audited release is `v3.6.1-cn.3`; it keeps the official API dependency at
 > `4.23.1`, preserves the China Hyundai device-registration compatibility fix,
-> and adds a truthful per-vehicle action lifecycle with an explicit
-> `unsynchronized` terminal state. See
+> and adds truthful per-vehicle lock and climate action lifecycles. Climate
+> start, stop, and temperature restart operations use native Celsius semantics
+> and only report synchronization from observable vehicle state. See
 > [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
 > and rollback. Do not install this fork and the upstream HACS repository at the
 > same time because both own the `kia_uvo` domain.
@@ -115,7 +116,8 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 
 ### Climate
 
-- Climate Control (temperature, mode, defrost) _(WIP — pending merge)_
+- Climate Control (Celsius target temperature and truthful start/stop lifecycle;
+  available modes depend on the regional API)
 
 ### Buttons
 
