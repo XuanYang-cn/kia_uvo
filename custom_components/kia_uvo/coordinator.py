@@ -452,12 +452,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             await self._async_set_vehicle_action_status(vehicle_id, status)
             return
         status = status.transition(
-            VehicleActionStage.VEHICLE_CONFIRMED,
+            VehicleActionStage.UNSYNCHRONIZED,
             completed=True,
-            message=(
-                "Vehicle confirmed the operation, but the observed state has "
-                "not synchronized."
-            ),
         )
         await self._async_set_vehicle_action_status(vehicle_id, status)
 
