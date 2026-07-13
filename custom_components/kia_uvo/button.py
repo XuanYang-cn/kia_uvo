@@ -147,4 +147,6 @@ class HyundaiKiaConnectButton(ButtonEntity, HyundaiKiaConnectEntity):
         """Expose manual force-refresh policy without changing button identity."""
         if self._key != "force_refresh":
             return None
-        return self.coordinator.force_refresh_attributes(self.vehicle.id)
+        return self.coordinator.force_refresh_eligibility(
+            self.vehicle.id
+        ).as_attributes()

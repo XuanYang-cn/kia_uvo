@@ -21,7 +21,6 @@ from hyundai_kia_connect_api import (
 )
 from hyundai_kia_connect_api.const import WINDOW_STATE
 from hyundai_kia_connect_api.const import ORDER_STATUS
-from hyundai_kia_connect_api.KiaUvoApiCN import KiaUvoApiCN
 from hyundai_kia_connect_api.exceptions import (
     AuthenticationError,
     RequestTimeoutError,
@@ -68,6 +67,11 @@ from .action import (
     VehicleActionOperation,
     VehicleActionStage,
     VehicleActionStatus,
+)
+from .refresh import (
+    ForceRefreshEligibility,
+    ForceRefreshPolicy,
+    timestamp_advanced_during_operation,
 )
 from .window_action import WindowActionTarget
 
@@ -119,6 +123,11 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self.no_force_refresh_hour_finish: int = config_entry.options.get(
             CONF_NO_FORCE_REFRESH_HOUR_FINISH, DEFAULT_NO_FORCE_REFRESH_HOUR_FINISH
+        )
+        self._force_refresh_policy = ForceRefreshPolicy(
+            minimum_vehicle_data_age=timedelta(seconds=self.force_refresh_interval),
+            quiet_hours_start=self.no_force_refresh_hour_start,
+            quiet_hours_finish=self.no_force_refresh_hour_finish,
         )
         self.enable_geolocation_entity = config_entry.options.get(
             CONF_ENABLE_GEOLOCATION_ENTITY, DEFAULT_ENABLE_GEOLOCATION_ENTITY
@@ -273,17 +282,6 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self.async_set_updated_data(self.data)
 
-    @staticmethod
-    def _timestamp_advanced(before: object, after: object) -> bool:
-        """Return whether two trustworthy timestamps prove forward progress."""
-        return (
-            isinstance(before, dt.datetime)
-            and isinstance(after, dt.datetime)
-            and before.utcoffset() is not None
-            and after.utcoffset() is not None
-            and after > before
-        )
-
     async def async_check_cloud_cache_vehicle(self, vehicle_id: str) -> None:
         """Re-check one vehicle's cloud cache through the public lifecycle."""
         async with self._async_vehicle_action_gate(vehicle_id, "check cloud cache"):
@@ -310,20 +308,26 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                 )
                 raise HomeAssistantError(f"Failed to check cloud cache: {err}") from err
 
-            if not self._timestamp_advanced(previous_scan, vehicle.last_scanned_at):
+            observed_at = dt_util.now()
+            if not timestamp_advanced_during_operation(
+                before=previous_scan,
+                after=vehicle.last_scanned_at,
+                observed_at=observed_at,
+            ):
                 await self._async_set_vehicle_action_status(
                     vehicle_id,
                     status.transition(
                         VehicleActionStage.FAILED,
                         completed=True,
                         message=(
-                            "Cloud cache check returned without a newer "
-                            "cloud-check time."
+                            "Cloud cache check returned without a trustworthy "
+                            "newer cloud-check time."
                         ),
                     ),
                 )
                 raise HomeAssistantError(
-                    "Cloud cache check failed because the cloud-check time did not advance"
+                    "Cloud cache check failed because it returned no trustworthy "
+                    "cloud-check time advance"
                 )
 
             self.async_set_updated_data(self.data)
@@ -339,64 +343,13 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                 ),
             )
 
-    def force_refresh_attributes(self, vehicle_id: str) -> dict[str, Any]:
-        """Return the public manual force-refresh capability and eligibility."""
-        vehicle = self.vehicle_manager.vehicles[vehicle_id]
-        threshold_minutes = self.force_refresh_interval // 60
-        attributes: dict[str, Any] = {
-            "supported": True,
-            "eligible": False,
-            "eligibility_reason": None,
-            "minimum_vehicle_data_age_minutes": threshold_minutes,
-            "eligible_at": None,
-            "quiet_hours_start": self.no_force_refresh_hour_start,
-            "quiet_hours_finish": self.no_force_refresh_hour_finish,
-        }
-        if (
-            isinstance(self.vehicle_manager.api, KiaUvoApiCN)
-            and vehicle.ccu_ccs2_protocol_support != 0
-        ):
-            attributes.update(
-                supported=False,
-                eligibility_reason="cn_ccs2_force_refresh_unverified",
-            )
-            return attributes
-
-        last_updated_at = vehicle.last_updated_at
-        now = dt_util.now()
-        if not (
-            isinstance(last_updated_at, dt.datetime)
-            and last_updated_at.utcoffset() is not None
-            and isinstance(now, dt.datetime)
-            and now.utcoffset() is not None
-        ):
-            attributes["eligibility_reason"] = "vehicle_data_time_unknown"
-            return attributes
-
-        eligible_at = last_updated_at + timedelta(seconds=self.force_refresh_interval)
-        attributes["eligible_at"] = eligible_at.isoformat()
-        if last_updated_at > now:
-            attributes["eligibility_reason"] = "vehicle_data_time_in_future"
-            return attributes
-        if now <= eligible_at:
-            attributes["eligibility_reason"] = "vehicle_data_fresh"
-            return attributes
-        if self._is_force_refresh_quiet_hour(now.hour):
-            attributes["eligibility_reason"] = "quiet_hours"
-            return attributes
-
-        attributes.update(eligible=True, eligibility_reason="eligible")
-        return attributes
-
-    def _is_force_refresh_quiet_hour(self, hour: int) -> bool:
-        """Return whether manual force refresh is blocked at the local hour."""
-        start = self.no_force_refresh_hour_start
-        finish = self.no_force_refresh_hour_finish
-        if start == finish:
-            return False
-        if start < finish:
-            return start <= hour < finish
-        return hour >= start or hour < finish
+    def force_refresh_eligibility(self, vehicle_id: str) -> ForceRefreshEligibility:
+        """Return typed manual force-refresh support and eligibility."""
+        return self._force_refresh_policy.evaluate(
+            api=self.vehicle_manager.api,
+            vehicle=self.vehicle_manager.vehicles[vehicle_id],
+            observed_at=dt_util.now(),
+        )
 
     async def _async_mark_force_refresh_failed(
         self, vehicle_id: str, status: VehicleActionStatus
@@ -416,15 +369,14 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_force_refresh_vehicle(self, vehicle_id: str) -> None:
         """Force refresh one vehicle without overstating freshness."""
         async with self._async_vehicle_action_gate(vehicle_id, "force refresh"):
-            eligibility = self.force_refresh_attributes(vehicle_id)
-            if not eligibility["supported"]:
+            eligibility = self.force_refresh_eligibility(vehicle_id)
+            if not eligibility.supported:
                 raise HomeAssistantError(
                     "China CCS2 force refresh is not verified with the pinned API"
                 )
-            if not eligibility["eligible"]:
+            if not eligibility.eligible:
                 raise HomeAssistantError(
-                    "Force refresh is not eligible: "
-                    f"{eligibility['eligibility_reason']}"
+                    f"Force refresh is not eligible: {eligibility.reason.value}"
                 )
 
             vehicle = self.vehicle_manager.vehicles[vehicle_id]
@@ -463,11 +415,14 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             except Exception as err:
                 await self._async_mark_force_refresh_failed(vehicle_id, status)
                 raise HomeAssistantError(f"Failed to force refresh: {err}") from err
+            observed_at = dt_util.now()
             status = status.transition(VehicleActionStage.SYNCING)
             await self._async_set_vehicle_action_status(vehicle_id, status)
             self.async_set_updated_data(self.data)
-            advanced = self._timestamp_advanced(
-                previous_vehicle_data_at, vehicle.last_updated_at
+            advanced = timestamp_advanced_during_operation(
+                before=previous_vehicle_data_at,
+                after=vehicle.last_updated_at,
+                observed_at=observed_at,
             )
             await self._async_set_vehicle_action_status(
                 vehicle_id,
@@ -480,8 +435,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                         "Force refresh returned newer vehicle data."
                         if advanced
                         else (
-                            "Force refresh completed, but no newer vehicle data "
-                            "was observed."
+                            "Force refresh completed, but no trustworthy newer "
+                            "vehicle data was observed."
                         )
                     ),
                 ),
