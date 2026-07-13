@@ -8,12 +8,12 @@ installed Home Assistant integration in place.
 - Upstream repository: `Hyundai-Kia-Connect/kia_uvo`
 - Audited upstream tag: `v3.6.0`
 - Audited upstream commit: `95ff5bc8bd0faf930349732a7aa8bcbf3193b7ed`
-- Planned fork release branch: `release/v3.6.1-cn.4`
-- Planned fork release tag: `v3.6.1-cn.4`
-- Manifest version: `3.6.1-cn.4`
+- Planned fork release branch: `release/v3.6.1-cn.5`
+- Planned fork release tag: `v3.6.1-cn.5`
+- Manifest version: `3.6.1-cn.5`
 - API dependency: official `hyundai_kia_connect_api==4.23.1`
 - HACS release asset: `kia_uvo.zip`
-- Release status: metadata prepared; no `v3.6.1-cn.4` tag, GitHub release,
+- Release status: metadata prepared; no `v3.6.1-cn.5` tag, GitHub release,
   HACS install, or Home Assistant deployment has been created by this commit.
 
 The China Hyundai workaround is intentionally separated from release metadata:
@@ -68,16 +68,34 @@ reviewed commits:
 13. `bc4aa13e9f5b50b728aec14cf6c38743deb506a1` — preserve existing China
     token-only callers while supporting the inherited window call shape.
 
+Issue 08 separates safe cache observation from manual vehicle wake-up in three
+separately reviewed commits:
+
+14. `24c02947385dd30c09b6d9310f46fa33e996e36b` — keep every scheduled
+    coordinator refresh cached-only and treat the configured force interval as
+    manual eligibility policy rather than a second schedule.
+15. `ad560892c342734e14ef48241168125baf7e7886` — add one enabled per-vehicle
+    cloud-cache button and a truthful `sending` → `completed` / `failed` /
+    `interrupted` lifecycle without changing the vehicle-data timestamp.
+16. `2603edcd3fd32018dd82b7e35f2c8e17c6931bae` — route the existing force
+    button and `force_update` service through the shared per-vehicle gate,
+    expose manual eligibility, fail closed for the unverified China CCS2 path,
+    and claim `synced` only when the vehicle-data timestamp advances.
+
 Together they retain the `kia_uvo` directory, domain, config entry data, unique
-IDs, devices, and existing entity identity. The new action-status entity uses a
-stable per-vehicle unique ID without changing prior registry IDs. Climate
-and window control reuse that entity and add no registry identity. Window close
-can synchronize only from exact closed telemetry. Open and vent remain
-`unsynchronized` even when the vehicle reports non-closed because current China
-state cannot distinguish the requested opening amount. The local patch-level
-version `3.6.1-cn.4`
-sorts above the upstream `3.6.0` baseline while still identifying its China
-fork lineage.
+IDs, devices, and existing entity identity. The action-status entity uses a
+stable per-vehicle unique ID without changing prior registry IDs. Climate,
+window, cache, and force operations reuse that entity. The safe cache button is
+the only new registry identity; the existing force button keeps its unique ID.
+For the current one-vehicle Home Assistant baseline, the expected cn.5 delta is
+51 registered entities, 49 enabled and loaded entities, and the same 2
+integration-disabled buttons. Window close can synchronize only from exact
+closed telemetry. Open and vent
+remain `unsynchronized` even when the vehicle reports non-closed because current
+China state cannot distinguish the requested opening amount. Force refresh can
+synchronize only from a trustworthy advancing vehicle-data timestamp. The local
+patch-level version `3.6.1-cn.5` sorts above the upstream `3.6.0` baseline while
+still identifying its China fork lineage.
 
 The pinned API does not expose public hooks for China device registration or
 its inherited window header mismatch. The fork confines `_get_device_id` to
@@ -109,8 +127,10 @@ same SHA-256 digest. The asset contains the contents of
 
 Tests replace the external vehicle API boundary and never connect to a real
 account, vehicle, or command endpoint. Coverage includes first configuration,
-reauthentication, loading an existing healthy config entry, and an existing
-entry falling back to a complete login.
+reauthentication, loading an existing healthy config entry, an existing entry
+falling back to a complete login, cached-only polling, separate cache and force
+entrypoints, eligibility revalidation, timeout semantics, per-vehicle
+serialization, cancellation, and restart interruption.
 
 ## Rebuild from another audited upstream tag
 
@@ -134,7 +154,10 @@ git cherry-pick \
   addc4e6dc65f7165b279c3599a43be5f62b1a657 \
   76d4465f7d63e5e6151e849d47a3ce8737d406a4 \
   4ddf42732ce1c13c4c1c8defb31e69259e253a19 \
-  bc4aa13e9f5b50b728aec14cf6c38743deb506a1
+  bc4aa13e9f5b50b728aec14cf6c38743deb506a1 \
+  24c02947385dd30c09b6d9310f46fa33e996e36b \
+  ad560892c342734e14ef48241168125baf7e7886 \
+  2603edcd3fd32018dd82b7e35f2c8e17c6931bae
 ```
 
 Then review conflicts against the target API implementation, keep the official
@@ -154,10 +177,10 @@ The tag-triggered release workflow reruns verification and creates the GitHub
 release with `kia_uvo.zip` and its SHA-256 file:
 
 ```bash
-git push --set-upstream origin release/v3.6.1-cn.4
-git tag -a v3.6.1-cn.4 -m "KiaUvo v3.6.0 China window lifecycle 4"
-git push origin v3.6.1-cn.4
-gh release view v3.6.1-cn.4
+git push --set-upstream origin release/v3.6.1-cn.5
+git tag -a v3.6.1-cn.5 -m "KiaUvo v3.6.0 truthful refresh lifecycle 5"
+git push origin v3.6.1-cn.5
+gh release view v3.6.1-cn.5
 ```
 
 If the workflow fails after the tag is published, fix the workflow on a new
@@ -169,13 +192,13 @@ test output in the Home Assistant operations repository before migration.
 
 ## Roll back
 
-Keep `v3.6.1-cn.3` immutable as the current installed healthy lifecycle
-baseline until `v3.6.1-cn.4` is separately reviewed, published, installed, and
-validated. To roll back `v3.6.1-cn.4` after a future deployment:
+Keep `v3.6.1-cn.4` immutable as the current installed healthy lifecycle
+baseline until `v3.6.1-cn.5` is separately reviewed, published, installed, and
+validated. To roll back `v3.6.1-cn.5` after a future deployment:
 
 1. Confirm a full Home Assistant backup and an external copy of the currently
    installed integration exist.
-2. In HACS, select `v3.6.1-cn.3` from this fork and redownload it. Do not add the
+2. In HACS, select `v3.6.1-cn.4` from this fork and redownload it. Do not add the
    official repository alongside the fork; only one repository may own the
    `kia_uvo` domain.
 3. Restart Home Assistant and run its configuration check.
