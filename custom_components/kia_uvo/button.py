@@ -30,6 +30,12 @@ class HyundaiKiaButtonDescription(ButtonEntityDescription):
 
 BUTTON_DESCRIPTIONS: Final[tuple[HyundaiKiaButtonDescription, ...]] = (
     HyundaiKiaButtonDescription(
+        key="check_cloud_cache",
+        translation_key="check_cloud_cache",
+        icon="mdi:cloud-refresh",
+        press_action="async_check_cloud_cache_vehicle",
+    ),
+    HyundaiKiaButtonDescription(
         key="force_refresh",
         translation_key="force_refresh",
         icon="mdi:refresh",
