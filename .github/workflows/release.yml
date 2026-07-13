@@ -40,4 +40,4 @@ jobs:
             dist/kia_uvo.zip.sha256 \
             --verify-tag \
             --title "$GITHUB_REF_NAME" \
-            --notes "Audited v3.6.1-cn.3 personal fork based on upstream v3.6.0. Preserves the China Hyundai device-registration fix and truthful serialized action lifecycle, adds observable climate start, stop, and temperature-restart synchronization with native China Celsius semantics, and pins the official hyundai_kia_connect_api at 4.23.1."
+            --notes "Audited v3.6.1-cn.4 personal fork based on upstream v3.6.0. Preserves the China device-registration and climate fixes, repairs the pinned API's China window-control header contract, and adds truthful serialized window feedback: close can synchronize from exact closed telemetry, while open and vent remain explicitly unsynchronized because exact opening is not observable. Pins the official hyundai_kia_connect_api at 4.23.1."
