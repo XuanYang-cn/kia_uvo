@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from time import sleep
 
 from hyundai_kia_connect_api import ClimateRequestOptions, Vehicle
 
@@ -224,12 +223,9 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
         # activation is controlled separately, but if system is turned on
         # and temp has changed, send update to car
         if self.hvac_mode != HVACMode.OFF and old_temp != self.climate_config.set_temp:
-            # Car does not accept changing the temperature after climate starts,
-            # so preserve the existing stop/wait/start sequence through the
-            # coordinator's serialized lifecycle seam.
-            await self.coordinator.async_stop_climate(self.vehicle.id)
-            await self.hass.async_add_executor_job(sleep, 5.0)
-            await self.coordinator.async_start_climate(
+            # The vehicle only accepts a changed temperature after a restart.
+            # The coordinator keeps stop/wait/start under one gate and lifecycle.
+            await self.coordinator.async_set_climate_temperature(
                 self.vehicle.id, self.climate_config
             )
         self.async_write_ha_state()
