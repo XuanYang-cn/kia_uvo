@@ -529,6 +529,9 @@
       "vehicle_identification_number": {
         "name": "Vehicle Identification Number"
       },
+      "vehicle_action_status": {
+        "name": "Vehicle action status"
+      },
       "ev_first_departure_climate_temperature": {
         "name": "First departure climate temperature"
       },

@@ -168,6 +168,9 @@
       "vehicle_identification_number": {
         "name": "Vehicle Identification Number"
       },
+      "vehicle_action_status": {
+        "name": "车辆操作状态"
+      },
       "data": {
         "name": "Data"
       },
