@@ -89,14 +89,7 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
             icon="mdi:air-conditioner",
         )
         self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_climate_control"
-        api_temperature_range = getattr(
-            coordinator.vehicle_manager.api, "temperature_range", None
-        )
-        self._temperature_range = tuple(
-            float(value)
-            for value in api_temperature_range
-            or (value * 0.5 for value in range(28, 60))
-        )
+        self._temperature_range = coordinator.climate_temperature_range(vehicle.id)
 
         # set the Climate Request to the current actual state of the car
         self.climate_config = ClimateRequestOptions(
@@ -229,7 +222,9 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
         requested_temp = kwargs.get(ATTR_TEMPERATURE)
         if requested_temp is not None:
             self.climate_config.set_temp = (
-                self.coordinator.normalize_climate_temperature(requested_temp)
+                self.coordinator.normalize_climate_temperature(
+                    self.vehicle.id, requested_temp
+                )
             )
         requested_mode = kwargs.get(ATTR_HVAC_MODE)
         climate_was_on = self.vehicle.air_control_is_on is True
