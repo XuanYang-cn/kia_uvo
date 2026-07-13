@@ -46,9 +46,9 @@
         "title": "Hyundai / Kia Connect - 配置",
         "data": {
           "scan_interval": "更新时间间隔（分钟）",
-          "force_refresh": "强制更新时间间隔（分钟）",
-          "no_force_refresh_hour_start": "取消强制更新 - 起始时间",
-          "no_force_refresh_hour_finish": "取消强制更新 - 结束时间",
+          "force_refresh": "允许手动强制刷新所需的最短车辆数据陈旧时间（分钟）",
+          "no_force_refresh_hour_start": "禁止手动强制刷新时段 - 起始小时",
+          "no_force_refresh_hour_finish": "禁止手动强制刷新时段 - 结束小时",
           "enable_geolocation_entity": "使用 OpenStreetMap 开启地理定位实体",
           "use_email_with_geocode_api": "使用您的 Kia 电子邮件地址获取 Geocode API - 更多信息：https://nominatim.org/release-docs/develop/api/Reverse/#other"
         }

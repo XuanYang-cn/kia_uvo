@@ -69,7 +69,8 @@ def async_setup_services(hass: HomeAssistant) -> bool:
 
     async def async_handle_force_update(call):
         coordinator = _get_coordinator_from_device(hass, call)
-        await coordinator.async_force_update_all()
+        vehicle_id = _get_vehicle_id_from_device(hass, call)
+        await coordinator.async_force_refresh_vehicle(vehicle_id)
 
     async def async_handle_update(call):
         _LOGGER.debug(f"Call:{call.data}")

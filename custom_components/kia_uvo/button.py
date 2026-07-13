@@ -141,3 +141,10 @@ class HyundaiKiaConnectButton(ButtonEntity, HyundaiKiaConnectEntity):
         await getattr(self.coordinator, self.entity_description.press_action)(
             self.vehicle.id
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object] | None:
+        """Expose manual force-refresh policy without changing button identity."""
+        if self._key != "force_refresh":
+            return None
+        return self.coordinator.force_refresh_attributes(self.vehicle.id)
