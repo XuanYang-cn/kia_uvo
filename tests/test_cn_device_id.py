@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import re
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
@@ -137,8 +137,8 @@ async def test_first_config_uses_random_cn_hyundai_registration(
             _FakeVehicleManager,
         ),
         patch(
-            "custom_components.kia_uvo.async_setup_entry",
-            AsyncMock(return_value=True),
+            "custom_components.kia_uvo.coordinator.VehicleManager",
+            _FakeVehicleManager,
         ),
     ):
         result = await hass.config_entries.flow.async_init(
@@ -162,12 +162,15 @@ async def test_first_config_uses_random_cn_hyundai_registration(
                 CONF_PIN: "1234",
             },
         )
+        await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_REGION] == 4
     assert result["data"][CONF_BRAND] == 2
 
-    _assert_audited_registration(_FakeVehicleManager.instances[-1])
+    assert len(_FakeVehicleManager.instances) == 2
+    for manager in _FakeVehicleManager.instances:
+        _assert_audited_registration(manager)
 
 
 async def test_existing_entry_full_login_uses_random_cn_hyundai_registration(
@@ -252,8 +255,8 @@ async def test_reauthentication_uses_random_cn_hyundai_registration(
             _FakeVehicleManager,
         ),
         patch(
-            "custom_components.kia_uvo.async_setup_entry",
-            AsyncMock(return_value=True),
+            "custom_components.kia_uvo.coordinator.VehicleManager",
+            _FakeVehicleManager,
         ),
     ):
         result = await hass.config_entries.flow.async_init(
@@ -280,12 +283,15 @@ async def test_reauthentication_uses_random_cn_hyundai_registration(
                 CONF_PIN: "1234",
             },
         )
+        await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert entry.domain == DOMAIN
     assert entry.unique_id == "stable-existing-entry"
-    _assert_audited_registration(_FakeVehicleManager.instances[-1])
+    assert len(_FakeVehicleManager.instances) == 2
+    for manager in _FakeVehicleManager.instances:
+        _assert_audited_registration(manager)
 
 
 async def test_non_cn_hyundai_config_keeps_upstream_registration(
@@ -300,8 +306,8 @@ async def test_non_cn_hyundai_config_keeps_upstream_registration(
             _FakeVehicleManager,
         ),
         patch(
-            "custom_components.kia_uvo.async_setup_entry",
-            AsyncMock(return_value=True),
+            "custom_components.kia_uvo.coordinator.VehicleManager",
+            _FakeVehicleManager,
         ),
     ):
         result = await hass.config_entries.flow.async_init(
@@ -319,8 +325,11 @@ async def test_non_cn_hyundai_config_keeps_upstream_registration(
                 CONF_PIN: "1234",
             },
         )
+        await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    payload = _FakeVehicleManager.instances[-1].api.session.registrations[0]["payload"]
-    assert payload["providerDeviceId"] == "59af09e554a9442ab8589c9500d04d2e"
-    assert payload["pushRegId"] == "1"
+    assert len(_FakeVehicleManager.instances) == 2
+    for manager in _FakeVehicleManager.instances:
+        payload = manager.api.session.registrations[0]["payload"]
+        assert payload["providerDeviceId"] == "59af09e554a9442ab8589c9500d04d2e"
+        assert payload["pushRegId"] == "1"
