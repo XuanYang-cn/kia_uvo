@@ -22,4 +22,3 @@ runs:
         ruff check .
         ruff format --check .
         python scripts/build_release.py
-
