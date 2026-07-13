@@ -688,6 +688,17 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             )
         return normalized
 
+    def _normalized_climate_options(
+        self, vehicle_id: str, climate_options: ClimateRequestOptions
+    ) -> ClimateRequestOptions:
+        """Copy climate options and normalize their native target temperature."""
+        request_options = replace(climate_options)
+        if request_options.set_temp is not None:
+            request_options.set_temp = self.normalize_climate_temperature(
+                vehicle_id, request_options.set_temp
+            )
+        return request_options
+
     def _climate_temperature_matches(
         self,
         vehicle_id: str,
@@ -816,11 +827,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_start_climate(
         self, vehicle_id: str, climate_options: ClimateRequestOptions
     ):
-        request_options = replace(climate_options)
-        if request_options.set_temp is not None:
-            request_options.set_temp = self.normalize_climate_temperature(
-                vehicle_id, request_options.set_temp
-            )
+        request_options = self._normalized_climate_options(vehicle_id, climate_options)
         requested_temperature = request_options.set_temp
         requested_unit = self.climate_temperature_unit(vehicle_id)
         await self._async_send_action(
@@ -853,11 +860,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         self, vehicle_id: str, climate_options: ClimateRequestOptions
     ) -> None:
         """Restart active climate as one serialized, user-visible operation."""
-        request_options = replace(climate_options)
-        if request_options.set_temp is not None:
-            request_options.set_temp = self.normalize_climate_temperature(
-                vehicle_id, request_options.set_temp
-            )
+        request_options = self._normalized_climate_options(vehicle_id, climate_options)
         temperature = request_options.set_temp
         requested_unit = self.climate_temperature_unit(vehicle_id)
         target = self._climate_target("on", temperature, requested_unit)
