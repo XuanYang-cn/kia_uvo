@@ -90,3 +90,49 @@ def test_china_window_control_uses_the_native_token_only_header_contract(
             },
         }
     ]
+
+
+def test_china_header_adapter_preserves_both_control_call_shapes() -> None:
+    """Native one-argument and inherited two-argument controls coexist."""
+    token = Token(
+        username="driver@example.test",
+        password="not-a-real-password",
+        access_token="access-token",
+        refresh_token="refresh-token",
+        device_id="existing-device-id",
+        valid_until=datetime.now(timezone.utc) + timedelta(hours=1),
+        pin="1234",
+    )
+    manager = create_vehicle_manager(
+        region=4,
+        brand=2,
+        username=token.username,
+        password=token.password,
+        pin=token.pin,
+        language="en",
+        token=token,
+    )
+    vehicle = Vehicle(
+        id="vehicle-123",
+        name="ELANTRA N",
+        model="CN7",
+        VIN="test-vin",
+    )
+    manager.vehicles[vehicle.id] = vehicle
+    session = _RecordingSession()
+    manager.api.session = session
+    manager.api._get_control_token = lambda _token: ("control-token", 0)
+
+    climate_action_id = manager.stop_climate(vehicle.id)
+    window_action_id = manager.set_windows_state(
+        vehicle.id,
+        WindowRequestOptions(front_left=WINDOW_STATE.CLOSED),
+    )
+
+    assert climate_action_id == "window-command-123"
+    assert window_action_id == "window-command-123"
+    assert [post["url"] for post in session.posts] == [
+        f"{manager.api.SPA_API_URL_V2}vehicles/vehicle-123/control/engine",
+        (f"{manager.api.SPA_API_URL_V2}vehicles/vehicle-123/control/windowcurtain"),
+    ]
+    assert session.posts[0]["headers"] == session.posts[1]["headers"]

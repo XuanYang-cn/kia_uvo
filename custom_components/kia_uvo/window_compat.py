@@ -27,8 +27,8 @@ class ChinaWindowControlHeaders:
     def __init__(self, get_headers: Callable[[Token], dict[str, str]]) -> None:
         self._get_headers = get_headers
 
-    def __call__(self, token: Token, _vehicle: Vehicle) -> dict[str, str]:
-        """Ignore the vehicle argument that the China implementation never uses."""
+    def __call__(self, token: Token, _vehicle: Vehicle | None = None) -> dict[str, str]:
+        """Accept either upstream call shape while retaining China headers."""
         return self._get_headers(token)
 
 
