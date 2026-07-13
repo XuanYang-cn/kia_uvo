@@ -2,5 +2,7 @@
   "name": "Kia Uvo / Hyundai Bluelink",
   "render_readme": true,
   "homeassistant": "2025.1",
-  "content_in_root": false
+  "content_in_root": false,
+  "zip_release": true,
+  "filename": "kia_uvo.zip"
 }

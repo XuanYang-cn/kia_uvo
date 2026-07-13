@@ -1,5 +1,13 @@
 <img src="https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.kia_uvo.total">
 
+> [!IMPORTANT]
+> This is a personal audited fork based on upstream `v3.6.0`. Its
+> `v3.6.0-cn.1` release keeps the official API dependency at `4.23.1` and adds
+> only the China Hyundai device-registration compatibility fix. See
+> [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
+> and rollback. Do not install this fork and the upstream HACS repository at the
+> same time because both own the `kia_uvo` domain.
+
 ## Code Maintainers Wanted
 
 I no longer have a Kia or Hyundai so don't maintain this like I used to. Others who are interested in jumping in are welcome to join the project! Even just pull requests are appreciated!
@@ -12,12 +20,13 @@ A custom integration for Kia Uvo / Hyundai Bluelink. This project uses our under
 
 ### HACS
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Hyundai-Kia-Connect&repository=kia_uvo&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=XuanYang-cn&repository=kia_uvo&category=integration)
 
 1. Install [HACS](https://hacs.xyz/) if you don't have it already
 2. Open HACS in Home Assistant
-3. Search for "Kia Uvo"
-4. Click the download button
+3. Add `XuanYang-cn/kia_uvo` as a custom integration repository
+4. Open the fork entry and select the audited release
+5. Click the download button
 
 ### Manual
 
