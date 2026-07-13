@@ -21,8 +21,10 @@ from hyundai_kia_connect_api import (
 )
 from hyundai_kia_connect_api.const import WINDOW_STATE
 from hyundai_kia_connect_api.const import ORDER_STATUS
+from hyundai_kia_connect_api.KiaUvoApiCN import KiaUvoApiCN
 from hyundai_kia_connect_api.exceptions import (
     AuthenticationError,
+    RequestTimeoutError,
     UnsupportedControlError,
 )
 
@@ -40,6 +42,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
@@ -336,21 +339,153 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                 ),
             )
 
-    async def async_force_update_all(self) -> None:
-        """Force refresh vehicle data and update it."""
-        await self.async_check_and_refresh_token()
-        await self.hass.async_add_executor_job(
-            self.vehicle_manager.force_refresh_all_vehicles_states
+    def force_refresh_attributes(self, vehicle_id: str) -> dict[str, Any]:
+        """Return the public manual force-refresh capability and eligibility."""
+        vehicle = self.vehicle_manager.vehicles[vehicle_id]
+        threshold_minutes = self.force_refresh_interval // 60
+        attributes: dict[str, Any] = {
+            "supported": True,
+            "eligible": False,
+            "eligibility_reason": None,
+            "minimum_vehicle_data_age_minutes": threshold_minutes,
+            "eligible_at": None,
+            "quiet_hours_start": self.no_force_refresh_hour_start,
+            "quiet_hours_finish": self.no_force_refresh_hour_finish,
+        }
+        if (
+            isinstance(self.vehicle_manager.api, KiaUvoApiCN)
+            and vehicle.ccu_ccs2_protocol_support != 0
+        ):
+            attributes.update(
+                supported=False,
+                eligibility_reason="cn_ccs2_force_refresh_unverified",
+            )
+            return attributes
+
+        last_updated_at = vehicle.last_updated_at
+        now = dt_util.now()
+        if not (
+            isinstance(last_updated_at, dt.datetime)
+            and last_updated_at.utcoffset() is not None
+            and isinstance(now, dt.datetime)
+            and now.utcoffset() is not None
+        ):
+            attributes["eligibility_reason"] = "vehicle_data_time_unknown"
+            return attributes
+
+        eligible_at = last_updated_at + timedelta(seconds=self.force_refresh_interval)
+        attributes["eligible_at"] = eligible_at.isoformat()
+        if last_updated_at > now:
+            attributes["eligibility_reason"] = "vehicle_data_time_in_future"
+            return attributes
+        if now <= eligible_at:
+            attributes["eligibility_reason"] = "vehicle_data_fresh"
+            return attributes
+        if self._is_force_refresh_quiet_hour(now.hour):
+            attributes["eligibility_reason"] = "quiet_hours"
+            return attributes
+
+        attributes.update(eligible=True, eligibility_reason="eligible")
+        return attributes
+
+    def _is_force_refresh_quiet_hour(self, hour: int) -> bool:
+        """Return whether manual force refresh is blocked at the local hour."""
+        start = self.no_force_refresh_hour_start
+        finish = self.no_force_refresh_hour_finish
+        if start == finish:
+            return False
+        if start < finish:
+            return start <= hour < finish
+        return hour >= start or hour < finish
+
+    async def _async_mark_force_refresh_failed(
+        self, vehicle_id: str, status: VehicleActionStatus
+    ) -> None:
+        """Publish the common force-refresh failure result."""
+        await self._async_set_vehicle_action_status(
+            vehicle_id,
+            status.transition(
+                VehicleActionStage.FAILED,
+                completed=True,
+                message=(
+                    "Force refresh failed before newer vehicle data could be confirmed."
+                ),
+            ),
         )
-        self.async_set_updated_data(self.data)
 
     async def async_force_refresh_vehicle(self, vehicle_id: str) -> None:
-        """Force refresh a single vehicle's state."""
-        await self.async_check_and_refresh_token()
-        await self.hass.async_add_executor_job(
-            self.vehicle_manager.force_refresh_vehicle_state, vehicle_id
-        )
-        self.async_set_updated_data(self.data)
+        """Force refresh one vehicle without overstating freshness."""
+        async with self._async_vehicle_action_gate(vehicle_id, "force refresh"):
+            eligibility = self.force_refresh_attributes(vehicle_id)
+            if not eligibility["supported"]:
+                raise HomeAssistantError(
+                    "China CCS2 force refresh is not verified with the pinned API"
+                )
+            if not eligibility["eligible"]:
+                raise HomeAssistantError(
+                    "Force refresh is not eligible: "
+                    f"{eligibility['eligibility_reason']}"
+                )
+
+            vehicle = self.vehicle_manager.vehicles[vehicle_id]
+            previous_vehicle_data_at = vehicle.last_updated_at
+            status = VehicleActionStatus.sending(
+                VehicleActionOperation.FORCE_REFRESH, None
+            )
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            try:
+                await self.async_check_and_refresh_token()
+            except Exception as err:
+                await self._async_mark_force_refresh_failed(vehicle_id, status)
+                raise HomeAssistantError(
+                    f"Failed to prepare force refresh: {err}"
+                ) from err
+            try:
+                await self.hass.async_add_executor_job(
+                    self.vehicle_manager.force_refresh_vehicle_state, vehicle_id
+                )
+            except RequestTimeoutError as err:
+                await self._async_set_vehicle_action_status(
+                    vehicle_id,
+                    status.transition(
+                        VehicleActionStage.TIMEOUT,
+                        completed=True,
+                        message=(
+                            "Force refresh was not confirmed before timeout. It may "
+                            "still have been executed; check the vehicle data time "
+                            "later."
+                        ),
+                    ),
+                )
+                raise HomeAssistantError(
+                    "Force refresh confirmation timed out; execution is unknown"
+                ) from err
+            except Exception as err:
+                await self._async_mark_force_refresh_failed(vehicle_id, status)
+                raise HomeAssistantError(f"Failed to force refresh: {err}") from err
+            status = status.transition(VehicleActionStage.SYNCING)
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            self.async_set_updated_data(self.data)
+            advanced = self._timestamp_advanced(
+                previous_vehicle_data_at, vehicle.last_updated_at
+            )
+            await self._async_set_vehicle_action_status(
+                vehicle_id,
+                status.transition(
+                    VehicleActionStage.SYNCED
+                    if advanced
+                    else VehicleActionStage.UNSYNCHRONIZED,
+                    completed=True,
+                    message=(
+                        "Force refresh returned newer vehicle data."
+                        if advanced
+                        else (
+                            "Force refresh completed, but no newer vehicle data "
+                            "was observed."
+                        )
+                    ),
+                ),
+            )
 
     async def async_check_and_refresh_token(self):
         """Refresh token if needed via library."""

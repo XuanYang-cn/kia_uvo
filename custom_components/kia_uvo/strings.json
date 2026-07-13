@@ -77,9 +77,9 @@
         "title": "[%key:component::hyundai_kia_connect::options::step::init::title%]",
         "data": {
           "scan_interval": "[%key:component::hyundai_kia_connect::options::step::init::data::scan_interval%]",
-          "force_refresh": "[%key:component::hyundai_kia_connect::options::step::init::data::force_refresh%]",
-          "no_force_refresh_hour_start": "[%key:component::hyundai_kia_connect::options::step::init::data::no_force_refresh_hour_start%]",
-          "no_force_refresh_hour_finish": "[%key:component::hyundai_kia_connect::options::step::init::data::no_force_refresh_hour_finish%]",
+          "force_refresh": "Minimum Vehicle Data Age for Manual Force Refresh (min); lower values can increase 12V battery use and manufacturer account limits",
+          "no_force_refresh_hour_start": "Manual Force Refresh Quiet Hours Start",
+          "no_force_refresh_hour_finish": "Manual Force Refresh Quiet Hours End",
           "enable_geolocation_entity": "[%key:component::hyundai_kia_connect::options::step::init::data::enable_geolocation_entity%]",
           "use_email_with_geocode_api": "[%key:component::hyundai_kia_connect::options::step::init::data::use_email_with_geocode_api%]"
         }

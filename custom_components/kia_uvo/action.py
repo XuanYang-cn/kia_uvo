@@ -12,6 +12,7 @@ class VehicleActionOperation(StrEnum):
     """Stable user-visible vehicle operations."""
 
     CHECK_CLOUD_CACHE = "check_cloud_cache"
+    FORCE_REFRESH = "force_refresh"
     LOCK = "lock"
     UNLOCK = "unlock"
     OPEN_CHARGE_PORT = "open_charge_port"
