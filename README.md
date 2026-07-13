@@ -2,12 +2,13 @@
 
 > [!IMPORTANT]
 > This is a personal audited fork based on upstream `v3.6.0`. Its
-> next audited release is `v3.6.1-cn.3`; it keeps the official API dependency at
+> next audited release is `v3.6.1-cn.4`; it keeps the official API dependency at
 > `4.23.1`, preserves the China Hyundai device-registration compatibility fix,
-> and adds truthful per-vehicle lock and climate action lifecycles. Climate
-> operations preserve the China API's native Celsius semantics, expose only
-> `off` and `heat_cool`, and report synchronization only from observable vehicle
-> state. See
+> and adds truthful per-vehicle lock, climate, and window action lifecycles.
+> China climate keeps native Celsius semantics; China window control keeps its
+> native headers while accepting the inherited window call shape. Window close
+> synchronizes only from exact closed telemetry; open and vent cannot claim an
+> exact opening because current telemetry is boolean. See
 > [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
 > and rollback. Do not install this fork and the upstream HACS repository at the
 > same time because both own the `kia_uvo` domain.
@@ -123,7 +124,9 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 ### Buttons
 
 - Force Refresh
-- Open/Close Charge Port, Start/Stop Hazard Lights, Start/Stop Valet Mode, Open/Close Windows _(WIP — pending merge)_
+- Whole-window Close/Vent/Open (where supported; China transport is mock-tested,
+  not live-vehicle verified)
+- Open/Close Charge Port, Start/Stop Hazard Lights, Start/Stop Valet Mode _(WIP — pending merge)_
 
 ### Device Tracker
 
@@ -141,7 +144,7 @@ These can be accessed via Developer Tools > Actions, or called from automations.
 - `set_charging_current`: set charging current level (100%, 90% or 60%)
 - `open_charge_port` / `close_charge_port`: open or close the charge port
 - `lock` / `unlock`: lock or unlock the vehicle
-- `set_windows`: open/close individual windows (where supported)
+- `set_windows`: close, vent, or open individual windows (where supported)
 - `start_hazard_lights` / `stop_hazard_lights`: hazard lights only
 - `start_hazard_lights_and_horn` / `stop_hazard_lights_and_horn`: panic mode
 - `schedule_charging_and_climate`: set planned departure schedule
@@ -160,12 +163,17 @@ These can be accessed via Developer Tools > Actions, or called from automations.
 | Set Charge Limits             | ✔   | ✔                 | ✔   | ✔       | ✔           |             |       |       | ✖      |
 | Set Charging Current          | ✔   | ✔                 | ✔   | ✔       | ✔           |             |       |       | ✖      |
 | Open / Close Charge Port      | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
-| Set Windows                   | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
+| Set Windows                   | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | mock-tested¹ |       | ✖      |
 | Start / Stop Hazard Lights    | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
 | Start / Stop Hazard + Horn    | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     | ✔     | ✖      |
 | Schedule Charging and Climate | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
 | Start / Stop Valet Mode       | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
 | Set Navigation _(WIP)_        |     | ✔                 |     |         |             |             |       |       |        |
+
+¹ The cn.4 fork fixes the pinned client's China header-call mismatch and tests
+the exact request offline. No China vehicle command has been used to verify the
+backend's partial-window `null` behavior. Current China state is boolean, so a
+reported non-closed window cannot distinguish vent from fully open.
 
 ## Screenshots
 
