@@ -55,6 +55,7 @@ from .const import (
     CONF_ENABLE_GEOLOCATION_ENTITY,
     CONF_TOKEN,
 )
+from .device_id import apply_cn_hyundai_device_id_fix
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +84,11 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             token=Token.from_dict(config_entry.data.get(CONF_TOKEN, None))
             if config_entry.data.get(CONF_TOKEN, None)
             else None,
+        )
+        apply_cn_hyundai_device_id_fix(
+            self.vehicle_manager,
+            config_entry.data.get(CONF_REGION),
+            config_entry.data.get(CONF_BRAND),
         )
         self.scan_interval: int = (
             config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL) * 60

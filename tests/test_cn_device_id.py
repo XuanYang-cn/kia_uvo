@@ -7,13 +7,14 @@ import re
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
 from homeassistant.const import CONF_PASSWORD, CONF_PIN, CONF_REGION, CONF_USERNAME
 from homeassistant.data_entry_flow import FlowResultType
 
 from hyundai_kia_connect_api import Token
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.kia_uvo.const import CONF_BRAND, DOMAIN
+from custom_components.kia_uvo.const import CONF_BRAND, CONF_TOKEN, DOMAIN
 
 
 class _RegistrationResponse:
@@ -94,6 +95,35 @@ class _FakeVehicleManager:
         )
         return True
 
+    def check_and_refresh_token(self) -> bool:
+        if self.token is None:
+            return self.login()
+        return False
+
+    def update_all_vehicles_with_cached_state(self) -> None:
+        return None
+
+
+def _assert_audited_registration(manager: _FakeVehicleManager) -> None:
+    assert len(manager.api.session.registrations) == 1
+    payload = manager.api.session.registrations[0]["payload"]
+    assert "providerDeviceId" not in payload
+    assert re.fullmatch(r"[0-9a-f]{64}", payload["pushRegId"])
+    assert UUID(payload["uuid"]).version == 4
+
+
+def _entry_data(*, token: Token | None = None) -> dict:
+    data = {
+        CONF_REGION: 4,
+        CONF_BRAND: 2,
+        CONF_USERNAME: "driver@example.test",
+        CONF_PASSWORD: "not-a-real-password",
+        CONF_PIN: "1234",
+    }
+    if token is not None:
+        data[CONF_TOKEN] = token.to_dict()
+    return data
+
 
 async def test_first_config_uses_random_cn_hyundai_registration(
     hass, enable_custom_integrations
@@ -137,9 +167,160 @@ async def test_first_config_uses_random_cn_hyundai_registration(
     assert result["data"][CONF_REGION] == 4
     assert result["data"][CONF_BRAND] == 2
 
-    manager = _FakeVehicleManager.instances[-1]
-    assert len(manager.api.session.registrations) == 1
-    payload = manager.api.session.registrations[0]["payload"]
-    assert "providerDeviceId" not in payload
-    assert re.fullmatch(r"[0-9a-f]{64}", payload["pushRegId"])
-    assert UUID(payload["uuid"]).version == 4
+    _assert_audited_registration(_FakeVehicleManager.instances[-1])
+
+
+async def test_existing_entry_full_login_uses_random_cn_hyundai_registration(
+    hass, enable_custom_integrations
+) -> None:
+    """A loaded entry that needs a full login uses the audited payload."""
+    _FakeVehicleManager.instances.clear()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Hyundai China driver@example.test",
+        unique_id="stable-existing-entry",
+        version=2,
+        data=_entry_data(),
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.kia_uvo.coordinator.VehicleManager",
+        _FakeVehicleManager,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    _assert_audited_registration(_FakeVehicleManager.instances[-1])
+
+
+async def test_existing_entry_load_preserves_identity_and_configuration(
+    hass, enable_custom_integrations
+) -> None:
+    """Loading a healthy existing entry keeps its public identity unchanged."""
+    _FakeVehicleManager.instances.clear()
+    token = Token(
+        username="driver@example.test",
+        password="not-a-real-password",
+        access_token="access-token",
+        refresh_token="refresh-token",
+        device_id="existing-device-id",
+        valid_until=datetime.now(timezone.utc) + timedelta(hours=1),
+        pin="1234",
+    )
+    original_data = _entry_data(token=token)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Hyundai China driver@example.test",
+        unique_id="stable-existing-entry",
+        version=2,
+        data=original_data,
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.kia_uvo.coordinator.VehicleManager",
+        _FakeVehicleManager,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.domain == DOMAIN
+    assert entry.unique_id == "stable-existing-entry"
+    assert entry.title == "Hyundai China driver@example.test"
+    assert entry.data == original_data
+    assert _FakeVehicleManager.instances[-1].api.session.registrations == []
+
+
+async def test_reauthentication_uses_random_cn_hyundai_registration(
+    hass, enable_custom_integrations
+) -> None:
+    """A Home Assistant reauthentication flow uses the audited payload."""
+    _FakeVehicleManager.instances.clear()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Hyundai China driver@example.test",
+        unique_id="stable-existing-entry",
+        version=2,
+        data=_entry_data(),
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.kia_uvo.config_flow.VehicleManager",
+            _FakeVehicleManager,
+        ),
+        patch(
+            "custom_components.kia_uvo.async_setup_entry",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id},
+            data=entry.data,
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reauth_confirm"
+
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "user"
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_REGION: "4", CONF_BRAND: "2"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "driver@example.test",
+                CONF_PASSWORD: "not-a-real-password",
+                CONF_PIN: "1234",
+            },
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.domain == DOMAIN
+    assert entry.unique_id == "stable-existing-entry"
+    _assert_audited_registration(_FakeVehicleManager.instances[-1])
+
+
+async def test_non_cn_hyundai_config_keeps_upstream_registration(
+    hass, enable_custom_integrations
+) -> None:
+    """The local registration override is limited to China Hyundai accounts."""
+    _FakeVehicleManager.instances.clear()
+
+    with (
+        patch(
+            "custom_components.kia_uvo.config_flow.VehicleManager",
+            _FakeVehicleManager,
+        ),
+        patch(
+            "custom_components.kia_uvo.async_setup_entry",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_REGION: "1", CONF_BRAND: "2"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "other-driver@example.test",
+                CONF_PASSWORD: "not-a-real-password",
+                CONF_PIN: "1234",
+            },
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    payload = _FakeVehicleManager.instances[-1].api.session.registrations[0]["payload"]
+    assert payload["providerDeviceId"] == "59af09e554a9442ab8589c9500d04d2e"
+    assert payload["pushRegId"] == "1"
