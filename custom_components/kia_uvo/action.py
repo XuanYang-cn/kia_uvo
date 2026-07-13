@@ -8,6 +8,33 @@ from enum import StrEnum
 from typing import Any
 
 
+class VehicleActionOperation(StrEnum):
+    """Stable user-visible vehicle operations."""
+
+    LOCK = "lock"
+    UNLOCK = "unlock"
+    OPEN_CHARGE_PORT = "open_charge_port"
+    CLOSE_CHARGE_PORT = "close_charge_port"
+    START_CLIMATE = "start_climate"
+    STOP_CLIMATE = "stop_climate"
+    SET_CLIMATE_TEMPERATURE = "set_climate_temperature"
+    START_CHARGE = "start_charge"
+    STOP_CHARGE = "stop_charge"
+    SET_CHARGE_LIMITS = "set_charge_limits"
+    SET_CHARGING_CURRENT = "set_charging_current"
+    SCHEDULE_CHARGING_AND_CLIMATE = "schedule_charging_and_climate"
+    START_HAZARD_LIGHTS = "start_hazard_lights"
+    START_HAZARD_LIGHTS_AND_HORN = "start_hazard_lights_and_horn"
+    START_VALET_MODE = "start_valet_mode"
+    STOP_VALET_MODE = "stop_valet_mode"
+    SET_V2L_LIMIT = "set_v2l_limit"
+    SET_WINDOWS = "set_windows"
+    SET_NAVIGATION = "set_navigation"
+    OPEN_ALL_WINDOWS = "open_all_windows"
+    CLOSE_ALL_WINDOWS = "close_all_windows"
+    VENT_ALL_WINDOWS = "vent_all_windows"
+
+
 class VehicleActionStage(StrEnum):
     """Stable states exposed by the action-status entity."""
 
@@ -57,7 +84,7 @@ class VehicleActionStatus:
     """User-visible state for the most recent vehicle operation."""
 
     stage: VehicleActionStage
-    operation: str | None
+    operation: VehicleActionOperation | None
     started_at: str | None
     completed_at: str | None
     target: str | None
@@ -76,7 +103,9 @@ class VehicleActionStatus:
         )
 
     @classmethod
-    def sending(cls, operation: str, target: str | None) -> VehicleActionStatus:
+    def sending(
+        cls, operation: VehicleActionOperation, target: str | None
+    ) -> VehicleActionStatus:
         """Start a new vehicle operation."""
         return cls(
             stage=VehicleActionStage.SENDING,
@@ -100,18 +129,24 @@ class VehicleActionStatus:
             operation=self.operation,
             started_at=self.started_at,
             completed_at=(
-                datetime.now(timezone.utc).isoformat()
-                if completed
-                else self.completed_at
+                datetime.now(timezone.utc).isoformat() if completed else None
             ),
             target=self.target,
             message=message or _STAGE_MESSAGES[stage],
         )
 
+    @property
+    def is_in_progress(self) -> bool:
+        """Return whether a restart or cancellation must interrupt this status."""
+        return self.stage in IN_PROGRESS_STAGES or (
+            self.stage is VehicleActionStage.VEHICLE_CONFIRMED
+            and self.completed_at is None
+        )
+
     def as_attributes(self) -> dict[str, Any]:
         """Return the stable Home Assistant state attributes."""
         return {
-            "operation": self.operation,
+            "operation": self.operation.value if self.operation is not None else None,
             "stage": self.stage.value,
             "started_at": self.started_at,
             "completed_at": self.completed_at,
@@ -128,7 +163,15 @@ class VehicleActionStatus:
             stage = VehicleActionStage(data["stage"])
         except (KeyError, TypeError, ValueError):
             return None
-        operation = data.get("operation")
+        operation_value = data.get("operation")
+        try:
+            operation = (
+                VehicleActionOperation(operation_value)
+                if operation_value is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            return None
         started_at = data.get("started_at")
         completed_at = data.get("completed_at")
         target = data.get("target")
@@ -137,7 +180,7 @@ class VehicleActionStatus:
             return None
         if any(
             value is not None and not isinstance(value, str)
-            for value in (operation, started_at, completed_at, target)
+            for value in (started_at, completed_at, target)
         ):
             return None
         return cls(

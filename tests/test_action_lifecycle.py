@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.const import (
     ATTR_ENTITY_ID,
+    ATTR_TEMPERATURE,
     CONF_PASSWORD,
     CONF_PIN,
     CONF_REGION,
@@ -26,6 +27,7 @@ from hyundai_kia_connect_api import Token, Vehicle
 from hyundai_kia_connect_api.const import ORDER_STATUS
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.kia_uvo.action import VehicleActionOperation
 from custom_components.kia_uvo.const import CONF_BRAND, CONF_TOKEN, DOMAIN
 
 
@@ -182,6 +184,34 @@ async def _setup_entry(
     return entry
 
 
+def test_public_operation_values_are_explicit_and_stable() -> None:
+    """User-visible operation values cannot depend on mutable error wording."""
+    assert {operation.value for operation in VehicleActionOperation} == {
+        "close_all_windows",
+        "close_charge_port",
+        "lock",
+        "open_all_windows",
+        "open_charge_port",
+        "schedule_charging_and_climate",
+        "set_charge_limits",
+        "set_charging_current",
+        "set_climate_temperature",
+        "set_navigation",
+        "set_v2l_limit",
+        "set_windows",
+        "start_charge",
+        "start_climate",
+        "start_hazard_lights",
+        "start_hazard_lights_and_horn",
+        "start_valet_mode",
+        "stop_charge",
+        "stop_climate",
+        "stop_valet_mode",
+        "unlock",
+        "vent_all_windows",
+    }
+
+
 async def test_each_vehicle_exposes_one_idle_action_status_sensor(
     hass, enable_custom_integrations
 ) -> None:
@@ -225,7 +255,7 @@ async def test_lock_service_reports_real_confirmation_then_observed_sync(
     assert lifecycle_entity_id is not None
     assert lock_entity_id is not None
 
-    observed_stages: list[str] = []
+    observed_statuses: list[tuple[str, str | None]] = []
 
     @callback
     def capture_lifecycle(event) -> None:
@@ -233,7 +263,9 @@ async def test_lock_service_reports_real_confirmation_then_observed_sync(
             return
         new_state = event.data["new_state"]
         if new_state is not None:
-            observed_stages.append(new_state.state)
+            observed_statuses.append(
+                (new_state.state, new_state.attributes["completed_at"])
+            )
 
     remove_listener = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
     try:
@@ -248,7 +280,7 @@ async def test_lock_service_reports_real_confirmation_then_observed_sync(
     finally:
         remove_listener()
 
-    assert observed_stages == [
+    assert [stage for stage, _completed_at in observed_statuses] == [
         "sending",
         "accepted",
         "waiting_for_vehicle",
@@ -256,6 +288,14 @@ async def test_lock_service_reports_real_confirmation_then_observed_sync(
         "syncing",
         "synced",
     ]
+    assert [completed_at for _stage, completed_at in observed_statuses[:-1]] == [
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert observed_statuses[-1][1] is not None
     state = hass.states.get(lifecycle_entity_id)
     assert state is not None
     assert state.state == "synced"
@@ -304,13 +344,14 @@ async def test_manufacturer_failed_result_is_reported_as_vehicle_rejected(
     assert datetime.fromisoformat(state.attributes["completed_at"]).tzinfo is not None
 
 
-async def test_manufacturer_timeout_is_reported_without_inferring_failure_or_success(
-    hass, enable_custom_integrations
+@pytest.mark.parametrize("final_result", [ORDER_STATUS.TIMEOUT, ORDER_STATUS.PENDING])
+async def test_unconfirmed_final_result_is_reported_as_timeout(
+    hass, enable_custom_integrations, final_result: ORDER_STATUS
 ) -> None:
-    """A vendor TIMEOUT remains an honest no-confirmation result."""
+    """Vendor TIMEOUT and final PENDING remain honest no-confirmation results."""
     await _setup_entry(hass)
     manager = _ProgrammableVehicleManager.instances[-1]
-    manager.action_result = ORDER_STATUS.TIMEOUT
+    manager.action_result = final_result
     registry = er.async_get(hass)
     lifecycle_entity_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
@@ -661,6 +702,15 @@ async def test_restart_turns_persisted_inflight_feedback_into_interrupted(
         with pytest.raises(asyncio.CancelledError):
             await action_task
 
+    cancelled_state = hass.states.get(lifecycle_entity_id)
+    assert cancelled_state is not None
+    assert cancelled_state.state == "interrupted"
+    assert cancelled_state.attributes["operation"] == "lock"
+    assert (
+        datetime.fromisoformat(cancelled_state.attributes["completed_at"]).tzinfo
+        is not None
+    )
+
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     with patch(
@@ -733,6 +783,15 @@ async def test_restart_interrupts_other_inflight_stages_without_replay(
         with pytest.raises(asyncio.CancelledError):
             await action_task
 
+    cancelled_state = hass.states.get(lifecycle_entity_id)
+    assert cancelled_state is not None
+    assert cancelled_state.state == "interrupted"
+    assert cancelled_state.attributes["operation"] == "lock"
+    assert (
+        datetime.fromisoformat(cancelled_state.attributes["completed_at"]).tzinfo
+        is not None
+    )
+
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     with patch(
@@ -747,6 +806,51 @@ async def test_restart_interrupts_other_inflight_stages_without_replay(
     assert state.state == "interrupted"
     assert state.attributes["operation"] == "lock"
     assert state.attributes["target"] == "locked"
+    reloaded_manager = _ProgrammableVehicleManager.instances[-1]
+    assert reloaded_manager.send_calls == 0
+    assert reloaded_manager.poll_calls == 0
+
+
+async def test_restart_interrupts_unfinished_vehicle_confirmation_window(
+    hass, enable_custom_integrations
+) -> None:
+    """A crash between confirmation and sync never restores a false terminal result."""
+    entry = await _setup_entry(hass)
+    coordinator = hass.data[DOMAIN][entry.unique_id]
+    await coordinator._vehicle_action_store.async_save(
+        {
+            "vehicles": {
+                "vehicle-123": {
+                    "operation": "lock",
+                    "stage": "vehicle_confirmed",
+                    "started_at": "2026-07-13T16:00:00+00:00",
+                    "completed_at": None,
+                    "target": "locked",
+                    "message": "Vehicle confirmed the operation.",
+                }
+            }
+        }
+    )
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    with patch(
+        "custom_components.kia_uvo.vehicle_manager.VehicleManager",
+        _ProgrammableVehicleManager,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    assert lifecycle_entity_id is not None
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "interrupted"
+    assert state.attributes["operation"] == "lock"
+    assert datetime.fromisoformat(state.attributes["completed_at"]).tzinfo is not None
     reloaded_manager = _ProgrammableVehicleManager.instances[-1]
     assert reloaded_manager.send_calls == 0
     assert reloaded_manager.poll_calls == 0
@@ -783,6 +887,115 @@ async def test_public_climate_entity_uses_the_same_action_lifecycle(
     assert state.attributes["target"] == "on"
     assert state.attributes["message"] == "Vehicle confirmed the operation."
     assert datetime.fromisoformat(state.attributes["completed_at"]).tzinfo is not None
+
+
+async def test_climate_temperature_restart_is_one_atomic_lifecycle(
+    hass, enable_custom_integrations
+) -> None:
+    """Stop, wait, and start remain one operation that rejects same-car overlap."""
+    await _setup_entry(hass, include_climate=True)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    manager.vehicles["vehicle-123"].air_control_is_on = True
+    registry = er.async_get(hass)
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "vehicle-123")})
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    climate_entity_id = registry.async_get_entity_id(
+        "climate", DOMAIN, f"{DOMAIN}_vehicle-123_climate_control"
+    )
+    lock_entity_id = registry.async_get_entity_id(
+        "lock", DOMAIN, f"{DOMAIN}_vehicle-123_door_lock"
+    )
+    assert lifecycle_entity_id is not None
+    assert climate_entity_id is not None
+    assert lock_entity_id is not None
+    assert device is not None
+
+    observed: list[tuple[str, str | None, str | None, str | None]] = []
+
+    @callback
+    def capture_lifecycle(event) -> None:
+        if event.data["entity_id"] != lifecycle_entity_id:
+            return
+        new_state = event.data["new_state"]
+        if new_state is not None:
+            observed.append(
+                (
+                    new_state.state,
+                    new_state.attributes["operation"],
+                    new_state.attributes["started_at"],
+                    new_state.attributes["completed_at"],
+                )
+            )
+
+    gap_started = asyncio.Event()
+    release_gap = asyncio.Event()
+    sleep_calls = 0
+
+    async def controlled_wait(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 2:
+            gap_started.set()
+            await release_gap.wait()
+
+    remove_listener = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
+    try:
+        with patch(
+            "custom_components.kia_uvo.coordinator.asyncio.sleep",
+            side_effect=controlled_wait,
+        ):
+            temperature_task = hass.async_create_task(
+                hass.services.async_call(
+                    "climate",
+                    "set_temperature",
+                    {
+                        ATTR_ENTITY_ID: climate_entity_id,
+                        ATTR_TEMPERATURE: 23,
+                    },
+                    blocking=True,
+                )
+            )
+            await asyncio.wait_for(gap_started.wait(), timeout=5)
+            try:
+                with pytest.raises(HomeAssistantError, match="Another vehicle action"):
+                    await hass.services.async_call(
+                        DOMAIN,
+                        "lock",
+                        {"device_id": device.id},
+                        blocking=True,
+                    )
+            finally:
+                release_gap.set()
+                await temperature_task
+                await hass.async_block_till_done()
+    finally:
+        remove_listener()
+
+    assert manager.send_calls == 2
+    assert [stage for stage, _operation, _started_at, _completed_at in observed] == [
+        "sending",
+        "accepted",
+        "waiting_for_vehicle",
+        "vehicle_confirmed",
+        "sending",
+        "accepted",
+        "waiting_for_vehicle",
+        "vehicle_confirmed",
+    ]
+    assert {
+        operation for _stage, operation, _started_at, _completed_at in observed
+    } == {"set_climate_temperature"}
+    assert (
+        len({started_at for _stage, _operation, started_at, _completed_at in observed})
+        == 1
+    )
+    assert all(
+        completed_at is None
+        for _stage, _operation, _started_at, completed_at in observed[:-1]
+    )
+    assert observed[-1][3] is not None
 
 
 async def test_completed_operation_remains_visible_after_reload(

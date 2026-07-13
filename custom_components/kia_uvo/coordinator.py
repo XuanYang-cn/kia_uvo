@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 import datetime as dt
 from datetime import timedelta
@@ -57,7 +58,11 @@ from .const import (
     CONF_TOKEN,
 )
 from .vehicle_manager import create_vehicle_manager
-from .action import IN_PROGRESS_STAGES, VehicleActionStage, VehicleActionStatus
+from .action import (
+    VehicleActionOperation,
+    VehicleActionStage,
+    VehicleActionStatus,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -172,7 +177,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             )
             if status is None:
                 continue
-            if status.stage in IN_PROGRESS_STAGES:
+            if status.is_in_progress:
                 status = status.transition(
                     VehicleActionStage.INTERRUPTED, completed=True
                 )
@@ -184,6 +189,35 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     def _vehicle_action_lock(self, vehicle_id: str) -> asyncio.Lock:
         """Return the independent command lock for one vehicle."""
         return self._action_locks.setdefault(vehicle_id, asyncio.Lock())
+
+    @asynccontextmanager
+    async def _async_vehicle_action_gate(
+        self, vehicle_id: str, error_label: str
+    ) -> AsyncIterator[None]:
+        """Reject overlap and persist honest feedback if the caller is cancelled."""
+        action_lock = self._vehicle_action_lock(vehicle_id)
+        if action_lock.locked():
+            _LOGGER.warning(
+                "Vehicle action '%s' rejected: another action is already in progress",
+                error_label,
+            )
+            raise HomeAssistantError(
+                "Another vehicle action is in progress. "
+                "Please wait for it to complete and try again."
+            )
+        async with action_lock:
+            try:
+                yield
+            except asyncio.CancelledError:
+                status = self.vehicle_action_status(vehicle_id)
+                if status.is_in_progress:
+                    status = status.transition(
+                        VehicleActionStage.INTERRUPTED, completed=True
+                    )
+                await asyncio.shield(
+                    self._async_set_vehicle_action_status(vehicle_id, status)
+                )
+                raise
 
     async def _async_update_data(self):
         """Update data via library. Called by update_coordinator periodically.
@@ -308,131 +342,152 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             return False
         return True
 
-    async def _async_send_action(
+    async def _async_execute_action_leg(
         self,
         vehicle_id: str,
+        status: VehicleActionStatus,
         action_fn: Callable[[], Any],
         error_label: str,
         *,
-        operation: str | None = None,
-        target: str | None = None,
-        target_observed: Callable[[], bool | None] | None = None,
-    ):
-        """Send a vehicle action, wait for completion, and refresh data.
-
-        Serializes actions with a lock to prevent DuplicateRequestError
-        from the Hyundai API when commands overlap. If another action is
-        already in progress, raises HomeAssistantError immediately so
-        the user gets a clear message instead of a mysterious long wait.
-        """
-        action_lock = self._vehicle_action_lock(vehicle_id)
-        if action_lock.locked():
-            _LOGGER.warning(
-                "Vehicle action '%s' rejected: another action is already in progress",
+        confirmation_completes: bool,
+    ) -> tuple[VehicleActionStatus, bool]:
+        """Execute one manufacturer command within an existing public operation."""
+        try:
+            await self.async_check_and_refresh_token()
+            action_id = await self.hass.async_add_executor_job(action_fn)
+        except UnsupportedControlError as err:
+            status = status.transition(VehicleActionStage.FAILED, completed=True)
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            raise HomeAssistantError(
+                f"Vehicle does not support this action: {err}"
+            ) from err
+        except Exception as err:
+            status = status.transition(VehicleActionStage.FAILED, completed=True)
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            raise HomeAssistantError(f"Failed to {error_label}: {err}") from err
+        if not isinstance(action_id, str) or not action_id.strip():
+            status = status.transition(
+                VehicleActionStage.FAILED,
+                completed=True,
+                message="Manufacturer returned an invalid command acknowledgement.",
+            )
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            raise HomeAssistantError(
+                "Manufacturer returned an invalid command acknowledgement"
+            )
+        status = status.transition(VehicleActionStage.ACCEPTED)
+        await self._async_set_vehicle_action_status(vehicle_id, status)
+        status = status.transition(VehicleActionStage.WAITING_FOR_VEHICLE)
+        await self._async_set_vehicle_action_status(vehicle_id, status)
+        try:
+            result = await self._async_await_action_result(vehicle_id, action_id)
+        except Exception:
+            _LOGGER.exception(
+                "Action '%s' was sent but confirmation polling failed",
                 error_label,
             )
-            raise HomeAssistantError(
-                "Another vehicle action is in progress. "
-                "Please wait for it to complete and try again."
-            )
-        async with action_lock:
-            status = VehicleActionStatus.sending(
-                operation or error_label.lower().replace(" ", "_"), target
-            )
+            status = status.transition(VehicleActionStage.INTERRUPTED, completed=True)
             await self._async_set_vehicle_action_status(vehicle_id, status)
-            try:
-                await self.async_check_and_refresh_token()
-                action_id = await self.hass.async_add_executor_job(action_fn)
-            except UnsupportedControlError as err:
-                status = status.transition(VehicleActionStage.FAILED, completed=True)
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                raise HomeAssistantError(
-                    f"Vehicle does not support this action: {err}"
-                ) from err
-            except Exception as err:
-                status = status.transition(VehicleActionStage.FAILED, completed=True)
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                raise HomeAssistantError(f"Failed to {error_label}: {err}") from err
-            if not isinstance(action_id, str) or not action_id.strip():
-                status = status.transition(
-                    VehicleActionStage.FAILED,
-                    completed=True,
-                    message=(
-                        "Manufacturer returned an invalid command acknowledgement."
-                    ),
-                )
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                raise HomeAssistantError(
-                    "Manufacturer returned an invalid command acknowledgement"
-                )
-            status = status.transition(VehicleActionStage.ACCEPTED)
+            await self._async_refresh_cached_after_action()
+            return status, False
+        if result == ORDER_STATUS.FAILED:
+            status = status.transition(VehicleActionStage.REJECTED, completed=True)
             await self._async_set_vehicle_action_status(vehicle_id, status)
-            status = status.transition(VehicleActionStage.WAITING_FOR_VEHICLE)
+            await self._async_refresh_cached_after_action()
+            return status, False
+        if result in (ORDER_STATUS.TIMEOUT, ORDER_STATUS.PENDING):
+            status = status.transition(VehicleActionStage.TIMEOUT, completed=True)
             await self._async_set_vehicle_action_status(vehicle_id, status)
-            try:
-                result = await self._async_await_action_result(vehicle_id, action_id)
-            except Exception:
-                _LOGGER.exception(
-                    "Action '%s' was sent but confirmation polling failed",
-                    error_label,
-                )
-                status = status.transition(
-                    VehicleActionStage.INTERRUPTED, completed=True
-                )
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                await self._async_refresh_cached_after_action()
-                return
-            if result == ORDER_STATUS.FAILED:
-                status = status.transition(VehicleActionStage.REJECTED, completed=True)
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                await self._async_refresh_cached_after_action()
-                return
-            if result in (ORDER_STATUS.TIMEOUT, ORDER_STATUS.PENDING):
-                status = status.transition(VehicleActionStage.TIMEOUT, completed=True)
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                await self._async_refresh_cached_after_action()
-                return
-            if result != ORDER_STATUS.SUCCESS:
-                status = status.transition(
-                    VehicleActionStage.INTERRUPTED,
-                    completed=True,
-                    message=(
-                        "Manufacturer returned an unknown confirmation result; "
-                        "check the vehicle's actual state."
-                    ),
-                )
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                await self._async_refresh_cached_after_action()
-                return
+            await self._async_refresh_cached_after_action()
+            return status, False
+        if result != ORDER_STATUS.SUCCESS:
             status = status.transition(
-                VehicleActionStage.VEHICLE_CONFIRMED, completed=True
-            )
-            await self._async_set_vehicle_action_status(vehicle_id, status)
-            if target_observed is None:
-                await self._async_refresh_cached_after_action()
-                return
-            status = status.transition(VehicleActionStage.SYNCING)
-            await self._async_set_vehicle_action_status(vehicle_id, status)
-            refreshed = await self._async_refresh_cached_after_action()
-            if refreshed and target_observed() is True:
-                status = status.transition(VehicleActionStage.SYNCED, completed=True)
-                await self._async_set_vehicle_action_status(vehicle_id, status)
-                return
-            status = status.transition(
-                VehicleActionStage.VEHICLE_CONFIRMED,
+                VehicleActionStage.INTERRUPTED,
+                completed=True,
                 message=(
-                    "Vehicle confirmed the operation, but the observed state has "
-                    "not synchronized."
+                    "Manufacturer returned an unknown confirmation result; "
+                    "check the vehicle's actual state."
                 ),
             )
             await self._async_set_vehicle_action_status(vehicle_id, status)
+            await self._async_refresh_cached_after_action()
+            return status, False
+        status = status.transition(
+            VehicleActionStage.VEHICLE_CONFIRMED,
+            completed=confirmation_completes,
+        )
+        await self._async_set_vehicle_action_status(vehicle_id, status)
+        return status, True
+
+    async def _async_execute_action(
+        self,
+        vehicle_id: str,
+        operation: VehicleActionOperation,
+        action_fn: Callable[[], Any],
+        error_label: str,
+        *,
+        target: str | None = None,
+        target_observed: Callable[[], bool | None] | None = None,
+    ) -> None:
+        """Execute one complete public operation while its vehicle gate is held."""
+        status = VehicleActionStatus.sending(operation, target)
+        await self._async_set_vehicle_action_status(vehicle_id, status)
+        status, confirmed = await self._async_execute_action_leg(
+            vehicle_id,
+            status,
+            action_fn,
+            error_label,
+            confirmation_completes=target_observed is None,
+        )
+        if not confirmed:
+            return
+        if target_observed is None:
+            await self._async_refresh_cached_after_action()
+            return
+        status = status.transition(VehicleActionStage.SYNCING)
+        await self._async_set_vehicle_action_status(vehicle_id, status)
+        refreshed = await self._async_refresh_cached_after_action()
+        if refreshed and target_observed() is True:
+            status = status.transition(VehicleActionStage.SYNCED, completed=True)
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            return
+        status = status.transition(
+            VehicleActionStage.VEHICLE_CONFIRMED,
+            completed=True,
+            message=(
+                "Vehicle confirmed the operation, but the observed state has "
+                "not synchronized."
+            ),
+        )
+        await self._async_set_vehicle_action_status(vehicle_id, status)
+
+    async def _async_send_action(
+        self,
+        vehicle_id: str,
+        operation: VehicleActionOperation,
+        action_fn: Callable[[], Any],
+        error_label: str,
+        *,
+        target: str | None = None,
+        target_observed: Callable[[], bool | None] | None = None,
+    ) -> None:
+        """Serialize and execute one public vehicle operation."""
+        async with self._async_vehicle_action_gate(vehicle_id, error_label):
+            await self._async_execute_action(
+                vehicle_id,
+                operation,
+                action_fn,
+                error_label,
+                target=target,
+                target_observed=target_observed,
+            )
 
     async def async_lock_vehicle(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.LOCK,
             lambda: self.vehicle_manager.lock(vehicle_id),
             "lock vehicle",
-            operation="lock",
             target="locked",
             target_observed=lambda: (
                 self.vehicle_manager.vehicles[vehicle_id].is_locked is True
@@ -442,9 +497,9 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_unlock_vehicle(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.UNLOCK,
             lambda: self.vehicle_manager.unlock(vehicle_id),
             "unlock vehicle",
-            operation="unlock",
             target="unlocked",
             target_observed=lambda: (
                 self.vehicle_manager.vehicles[vehicle_id].is_locked is False
@@ -454,6 +509,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_open_charge_port(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.OPEN_CHARGE_PORT,
             lambda: self.vehicle_manager.open_charge_port(vehicle_id),
             "open charge port",
         )
@@ -461,6 +517,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_close_charge_port(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.CLOSE_CHARGE_PORT,
             lambda: self.vehicle_manager.close_charge_port(vehicle_id),
             "close charge port",
         )
@@ -474,24 +531,62 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     ):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.START_CLIMATE,
             lambda: self.vehicle_manager.start_climate(vehicle_id, climate_options),
             "start climate",
-            operation="start_climate",
             target="on",
         )
 
     async def async_stop_climate(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.STOP_CLIMATE,
             lambda: self.vehicle_manager.stop_climate(vehicle_id),
             "stop climate",
-            operation="stop_climate",
             target="off",
         )
+
+    async def async_set_climate_temperature(
+        self, vehicle_id: str, climate_options: ClimateRequestOptions
+    ) -> None:
+        """Restart active climate as one serialized, user-visible operation."""
+        temperature = climate_options.set_temp
+        target = str(temperature) if temperature is not None else None
+        error_label = "set climate temperature"
+        async with self._async_vehicle_action_gate(vehicle_id, error_label):
+            status = VehicleActionStatus.sending(
+                VehicleActionOperation.SET_CLIMATE_TEMPERATURE, target
+            )
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            status, confirmed = await self._async_execute_action_leg(
+                vehicle_id,
+                status,
+                lambda: self.vehicle_manager.stop_climate(vehicle_id),
+                "stop climate for temperature update",
+                confirmation_completes=False,
+            )
+            if not confirmed:
+                return
+            await asyncio.sleep(5.0)
+            status = status.transition(
+                VehicleActionStage.SENDING,
+                message="Sending the updated climate temperature.",
+            )
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            status, confirmed = await self._async_execute_action_leg(
+                vehicle_id,
+                status,
+                lambda: self.vehicle_manager.start_climate(vehicle_id, climate_options),
+                error_label,
+                confirmation_completes=True,
+            )
+            if confirmed:
+                await self._async_refresh_cached_after_action()
 
     async def async_start_charge(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.START_CHARGE,
             lambda: self.vehicle_manager.start_charge(vehicle_id),
             "start charge",
         )
@@ -499,6 +594,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_stop_charge(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.STOP_CHARGE,
             lambda: self.vehicle_manager.stop_charge(vehicle_id),
             "stop charge",
         )
@@ -506,6 +602,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_set_charge_limits(self, vehicle_id: str, ac: int, dc: int):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.SET_CHARGE_LIMITS,
             lambda: self.vehicle_manager.set_charge_limits(vehicle_id, ac, dc),
             "set charge limits",
         )
@@ -513,6 +610,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_set_charging_current(self, vehicle_id: str, level: int):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.SET_CHARGING_CURRENT,
             lambda: self.vehicle_manager.set_charging_current(vehicle_id, level),
             "set charging current",
         )
@@ -522,6 +620,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     ):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.SCHEDULE_CHARGING_AND_CLIMATE,
             lambda: self.vehicle_manager.schedule_charging_and_climate(
                 vehicle_id, schedule_options
             ),
@@ -609,6 +708,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_start_hazard_lights(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.START_HAZARD_LIGHTS,
             lambda: self.vehicle_manager.start_hazard_lights(vehicle_id),
             "start hazard lights",
         )
@@ -616,6 +716,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_start_hazard_lights_and_horn(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.START_HAZARD_LIGHTS_AND_HORN,
             lambda: self.vehicle_manager.start_hazard_lights_and_horn(vehicle_id),
             "start hazard lights and horn",
         )
@@ -623,6 +724,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_start_valet_mode(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.START_VALET_MODE,
             lambda: self.vehicle_manager.start_valet_mode(vehicle_id),
             "start valet mode",
         )
@@ -630,6 +732,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_stop_valet_mode(self, vehicle_id: str):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.STOP_VALET_MODE,
             lambda: self.vehicle_manager.stop_valet_mode(vehicle_id),
             "stop valet mode",
         )
@@ -637,6 +740,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_set_v2l_limit(self, vehicle_id: str, limit: int):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.SET_V2L_LIMIT,
             lambda: self.vehicle_manager.set_vehicle_to_load_discharge_limit(
                 vehicle_id, limit
             ),
@@ -648,6 +752,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     ):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.SET_WINDOWS,
             lambda: self.vehicle_manager.set_windows_state(vehicle_id, windowOptions),
             "set windows",
         )
@@ -655,6 +760,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_set_navigation(self, vehicle_id: str, poi_list: list[POIInfo]):
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.SET_NAVIGATION,
             lambda: self.vehicle_manager.set_navigation(vehicle_id, poi_list),
             "set navigation",
         )
@@ -668,6 +774,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         )
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.OPEN_ALL_WINDOWS,
             lambda: self.vehicle_manager.set_windows_state(vehicle_id, options),
             "open all windows",
         )
@@ -681,6 +788,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         )
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.CLOSE_ALL_WINDOWS,
             lambda: self.vehicle_manager.set_windows_state(vehicle_id, options),
             "close all windows",
         )
@@ -694,6 +802,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         )
         await self._async_send_action(
             vehicle_id,
+            VehicleActionOperation.VENT_ALL_WINDOWS,
             lambda: self.vehicle_manager.set_windows_state(vehicle_id, options),
             "vent all windows",
         )
