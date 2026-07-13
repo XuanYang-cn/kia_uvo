@@ -88,22 +88,22 @@
   },
   "services": {
     "force_update": {
-      "name": "Force Update",
-      "description": "Force your vehicle to update its data. All vehicles on the same account as the vehicle selected will be updated.",
+      "name": "Wake Vehicle and Force Refresh",
+      "description": "Wake only the selected vehicle and request newer data. This may consume the 12V battery, trigger manufacturer account limits, and does not guarantee newer or real-time data.",
       "fields": {
         "device_id": {
           "name": "Vehicle",
-          "description": "Target vehicle"
+          "description": "Required target Kia Uvo vehicle"
         }
       }
     },
     "update": {
-      "name": "Update",
-      "description": "Update vehicle data from service cache",
+      "name": "Check Cloud Cache",
+      "description": "Re-check cached cloud data for only the selected vehicle without waking it. Cloud-check time remains separate from vehicle-data time.",
       "fields": {
         "device_id": {
           "name": "Vehicle",
-          "description": "Target vehicle"
+          "description": "Required target Kia Uvo vehicle"
         }
       }
     },

@@ -654,6 +654,118 @@ async def test_update_service_checks_only_the_selected_vehicle(
     assert other_state.state == "idle"
 
 
+@pytest.mark.parametrize(
+    ("service", "expected_stage"),
+    [("update", "completed"), ("force_update", "synced")],
+)
+async def test_refresh_services_route_one_selected_vehicle_on_single_vehicle_account(
+    hass,
+    enable_custom_integrations,
+    service: str,
+    expected_stage: str,
+) -> None:
+    """A required device target remains exact even for a one-vehicle account."""
+    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
+    next_scan = datetime(2026, 7, 14, 2, tzinfo=timezone.utc)
+    vehicle_data_at = datetime(2026, 7, 12, 12, tzinfo=timezone.utc)
+    refreshed_data_at = datetime(2026, 7, 14, 11, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 7, 14, 12, tzinfo=timezone.utc)
+    with patch("homeassistant.util.dt.now", return_value=observed_at):
+        await _setup_entry(
+            hass,
+            region=1,
+            initial_last_scanned_at=initial_scan,
+            initial_last_updated_at=vehicle_data_at,
+        )
+        manager = _ProgrammableVehicleManager.instances[-1]
+        manager.cached_vehicle_next_scanned_at = next_scan
+        manager.force_vehicle_updates_timestamp = True
+        manager.force_vehicle_next_updated_at = refreshed_data_at
+        device = dr.async_get(hass).async_get_device(
+            identifiers={(DOMAIN, "vehicle-123")}
+        )
+        registry = er.async_get(hass)
+        lifecycle_entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+        )
+        assert device is not None
+        assert lifecycle_entity_id is not None
+
+        await hass.services.async_call(
+            DOMAIN,
+            service,
+            {ATTR_DEVICE_ID: device.id},
+            blocking=True,
+        )
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == expected_stage
+    if service == "update":
+        assert manager.cached_vehicle_calls == ["vehicle-123"]
+        assert manager.force_vehicle_calls == []
+    else:
+        assert manager.cached_vehicle_calls == []
+        assert manager.force_vehicle_calls == ["vehicle-123"]
+
+
+@pytest.mark.parametrize("service", ["update", "force_update"])
+@pytest.mark.parametrize(
+    ("target_kind", "error"),
+    [
+        ("missing", "Kia Uvo vehicle device target is required"),
+        ("unknown", "Target device was not found"),
+        ("non-kia", "Target device is not a Kia Uvo vehicle"),
+    ],
+)
+async def test_refresh_services_fail_closed_for_invalid_device_targets(
+    hass,
+    enable_custom_integrations,
+    service: str,
+    target_kind: str,
+    error: str,
+) -> None:
+    """Refresh services never infer or accept a non-Kia vehicle target."""
+    observed_at = datetime(2026, 7, 14, 12, tzinfo=timezone.utc)
+    with patch("homeassistant.util.dt.now", return_value=observed_at):
+        entry = await _setup_entry(
+            hass,
+            region=1,
+            initial_last_scanned_at=datetime(2026, 7, 14, 1, tzinfo=timezone.utc),
+            initial_last_updated_at=datetime(2026, 7, 12, 12, tzinfo=timezone.utc),
+        )
+        manager = _ProgrammableVehicleManager.instances[-1]
+        if target_kind == "missing":
+            data = {}
+        elif target_kind == "unknown":
+            data = {ATTR_DEVICE_ID: "missing-device-id"}
+        else:
+            other_device = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={("not_kia_uvo", "other-device")},
+            )
+            data = {ATTR_DEVICE_ID: other_device.id}
+
+        with pytest.raises(HomeAssistantError, match=error):
+            await hass.services.async_call(
+                DOMAIN,
+                service,
+                data,
+                blocking=True,
+            )
+
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    assert lifecycle_entity_id is not None
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "idle"
+    assert manager.cached_vehicle_calls == []
+    assert manager.force_vehicle_calls == []
+
+
 async def test_cancelled_cache_check_is_interrupted_without_force(
     hass, enable_custom_integrations
 ) -> None:

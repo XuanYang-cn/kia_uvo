@@ -2,14 +2,14 @@
 force_update:
   fields:
     device_id:
-      required: false
+      required: true
       selector:
         device:
           integration: kia_uvo
 update:
   fields:
     device_id:
-      required: false
+      required: true
       selector:
         device:
           integration: kia_uvo
