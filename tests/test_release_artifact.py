@@ -53,6 +53,7 @@ def test_release_artifact_is_deterministic_and_hacs_installable(
         assert "config_flow.py" in names
         assert "coordinator.py" in names
         assert "device_id.py" in names
+        assert "refresh.py" in names
         assert "vehicle_manager.py" in names
         assert all(not name.startswith("kia_uvo/") for name in names)
         assert all("__pycache__" not in name for name in names)

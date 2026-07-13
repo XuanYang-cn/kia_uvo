@@ -423,6 +423,7 @@ async def test_cache_check_button_completes_without_claiming_vehicle_sync(
     """The public cache button reports a check, not a new vehicle report."""
     initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
     next_scan = datetime(2026, 7, 14, 2, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 7, 14, 3, tzinfo=timezone.utc)
     vehicle_data_at = datetime(2026, 7, 13, 23, tzinfo=timezone.utc)
     await _setup_entry(
         hass,
@@ -457,12 +458,13 @@ async def test_cache_check_button_completes_without_claiming_vehicle_sync(
 
     unsubscribe = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
     try:
-        await hass.services.async_call(
-            "button",
-            "press",
-            {ATTR_ENTITY_ID: cache_button_id},
-            blocking=True,
-        )
+        with patch("homeassistant.util.dt.now", return_value=observed_at):
+            await hass.services.async_call(
+                "button",
+                "press",
+                {ATTR_ENTITY_ID: cache_button_id},
+                blocking=True,
+            )
     finally:
         unsubscribe()
 
@@ -551,7 +553,7 @@ async def test_cache_check_requires_cloud_check_time_to_advance(
     assert cache_button_id is not None
     assert lifecycle_entity_id is not None
 
-    with pytest.raises(HomeAssistantError, match="cloud-check time did not advance"):
+    with pytest.raises(HomeAssistantError, match="trustworthy cloud-check time"):
         await hass.services.async_call(
             "button",
             "press",
@@ -563,7 +565,46 @@ async def test_cache_check_requires_cloud_check_time_to_advance(
     assert state is not None
     assert state.state == "failed"
     assert state.attributes["message"] == (
-        "Cloud cache check returned without a newer cloud-check time."
+        "Cloud cache check returned without a trustworthy newer cloud-check time."
+    )
+    assert manager.force_vehicle_calls == []
+
+
+async def test_cache_check_rejects_a_cloud_check_time_from_the_future(
+    hass, enable_custom_integrations
+) -> None:
+    """A future cloud timestamp cannot prove that this check completed."""
+    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
+    future_scan = datetime(2026, 7, 15, 1, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 7, 14, 12, tzinfo=timezone.utc)
+    with patch("homeassistant.util.dt.now", return_value=observed_at):
+        await _setup_entry(hass, initial_last_scanned_at=initial_scan)
+        manager = _ProgrammableVehicleManager.instances[-1]
+        manager.cached_vehicle_next_scanned_at = future_scan
+        registry = er.async_get(hass)
+        cache_button_id = registry.async_get_entity_id(
+            "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
+        )
+        lifecycle_entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+        )
+        assert cache_button_id is not None
+        assert lifecycle_entity_id is not None
+
+        with pytest.raises(HomeAssistantError, match="trustworthy cloud-check time"):
+            await hass.services.async_call(
+                "button",
+                "press",
+                {ATTR_ENTITY_ID: cache_button_id},
+                blocking=True,
+            )
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "failed"
+    assert state.attributes["operation"] == "check_cloud_cache"
+    assert state.attributes["message"] == (
+        "Cloud cache check returned without a trustworthy newer cloud-check time."
     )
     assert manager.force_vehicle_calls == []
 
@@ -574,6 +615,7 @@ async def test_update_service_checks_only_the_selected_vehicle(
     """The public update service shares the per-vehicle cache lifecycle."""
     initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
     next_scan = datetime(2026, 7, 14, 2, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 7, 14, 3, tzinfo=timezone.utc)
     await _setup_entry(
         hass,
         vehicle_ids=("vehicle-123", "vehicle-456"),
@@ -593,12 +635,13 @@ async def test_update_service_checks_only_the_selected_vehicle(
     assert selected_lifecycle_id is not None
     assert other_lifecycle_id is not None
 
-    await hass.services.async_call(
-        DOMAIN,
-        "update",
-        {ATTR_DEVICE_ID: device.id},
-        blocking=True,
-    )
+    with patch("homeassistant.util.dt.now", return_value=observed_at):
+        await hass.services.async_call(
+            DOMAIN,
+            "update",
+            {ATTR_DEVICE_ID: device.id},
+            blocking=True,
+        )
 
     assert manager.cached_vehicle_calls == ["vehicle-456"]
     assert manager.force_vehicle_calls == []
@@ -947,7 +990,50 @@ async def test_force_refresh_never_claims_sync_without_newer_trustworthy_data_ti
     assert state.attributes["operation"] == "force_refresh"
     assert state.attributes["target"] is None
     assert state.attributes["message"] == (
-        "Force refresh completed, but no newer vehicle data was observed."
+        "Force refresh completed, but no trustworthy newer vehicle data was observed."
+    )
+    assert manager.force_vehicle_calls == ["vehicle-123"]
+
+
+async def test_force_refresh_rejects_a_vehicle_data_time_from_the_future(
+    hass, enable_custom_integrations
+) -> None:
+    """A future vehicle timestamp cannot turn a force request into synced."""
+    vehicle_data_at = datetime(2026, 7, 12, 12, tzinfo=timezone.utc)
+    future_vehicle_data_at = datetime(2026, 7, 15, 12, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 7, 14, 12, tzinfo=timezone.utc)
+    with patch("homeassistant.util.dt.now", return_value=observed_at):
+        await _setup_entry(
+            hass,
+            region=1,
+            initial_last_updated_at=vehicle_data_at,
+        )
+        manager = _ProgrammableVehicleManager.instances[-1]
+        manager.force_vehicle_updates_timestamp = True
+        manager.force_vehicle_next_updated_at = future_vehicle_data_at
+        registry = er.async_get(hass)
+        force_button_id = registry.async_get_entity_id(
+            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
+        )
+        lifecycle_entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+        )
+        assert force_button_id is not None
+        assert lifecycle_entity_id is not None
+
+        await hass.services.async_call(
+            "button",
+            "press",
+            {ATTR_ENTITY_ID: force_button_id},
+            blocking=True,
+        )
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "unsynchronized"
+    assert state.attributes["operation"] == "force_refresh"
+    assert state.attributes["message"] == (
+        "Force refresh completed, but no trustworthy newer vehicle data was observed."
     )
     assert manager.force_vehicle_calls == ["vehicle-123"]
 
