@@ -20,12 +20,13 @@ from homeassistant.const import (
     EVENT_STATE_CHANGED,
 )
 from homeassistant.components.climate.const import HVACMode
+from homeassistant.components.cover import ATTR_POSITION
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from hyundai_kia_connect_api import Token, Vehicle
-from hyundai_kia_connect_api.const import ORDER_STATUS
+from hyundai_kia_connect_api.const import ORDER_STATUS, WINDOW_STATE
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.kia_uvo.action import VehicleActionOperation, VehicleActionStage
@@ -38,6 +39,7 @@ class _ProgrammableVehicleManager:
     instances: list[_ProgrammableVehicleManager] = []
     vehicle_ids_to_load = ("vehicle-123",)
     include_climate = False
+    include_windows = False
     climate_temperature_unit: str | None = "°C"
 
     def __init__(
@@ -76,6 +78,12 @@ class _ProgrammableVehicleManager:
                 vehicle.steering_wheel_heater_is_on = False
                 vehicle.back_window_heater_is_on = False
                 vehicle.defrost_is_on = False
+            if type(self).include_windows:
+                vehicle.supports_window_control = True
+                vehicle.front_left_window_is_open = False
+                vehicle.front_right_window_is_open = False
+                vehicle.back_left_window_is_open = False
+                vehicle.back_right_window_is_open = False
             self.vehicles[vehicle.id] = vehicle
         self.action_result: object = ORDER_STATUS.SUCCESS
         self.action_results: list[object] = []
@@ -93,6 +101,8 @@ class _ProgrammableVehicleManager:
         self.requested_climate_states: dict[str, bool] = {}
         self.requested_climate_temperatures: dict[str, float] = {}
         self.climate_calls: list[tuple[str, float | None]] = []
+        self.window_calls: list[dict[str, WINDOW_STATE]] = []
+        self.requested_window_states: dict[str, dict[str, WINDOW_STATE]] = {}
         self.observed_climate_temperature_unit = type(self).climate_temperature_unit
         type(self).instances.append(self)
 
@@ -121,6 +131,16 @@ class _ProgrammableVehicleManager:
                 )
                 self.vehicles[vehicle_id].air_temperature = (observed, unit)
                 self.vehicles[vehicle_id]._air_temperature_unit = unit
+            for vehicle_id, requested in self.requested_window_states.items():
+                vehicle = self.vehicles[vehicle_id]
+                for position, target in requested.items():
+                    observation = {
+                        "front_left": "front_left_window_is_open",
+                        "front_right": "front_right_window_is_open",
+                        "back_left": "back_left_window_is_open",
+                        "back_right": "back_right_window_is_open",
+                    }[position]
+                    setattr(vehicle, observation, target is not WINDOW_STATE.CLOSED)
 
     def lock(self, vehicle_id: str) -> object:
         self.send_calls += 1
@@ -154,6 +174,23 @@ class _ProgrammableVehicleManager:
         self.send_calls += 1
         self.requested_climate_states[vehicle_id] = False
         self.climate_calls.append(("stop", None))
+        return self.action_id
+
+    def set_windows_state(self, vehicle_id: str, options) -> object:
+        self.send_calls += 1
+        if self.send_block_started is not None:
+            self.send_block_started.set()
+            assert self.send_block_release is not None
+            self.send_block_release.wait(timeout=5)
+        if self.send_error is not None:
+            raise self.send_error
+        requested = {
+            position: target
+            for position in ("front_left", "front_right", "back_left", "back_right")
+            if (target := getattr(options, position)) is not None
+        }
+        self.requested_window_states.setdefault(vehicle_id, {}).update(requested)
+        self.window_calls.append(requested)
         return self.action_id
 
     def check_action_status(
@@ -199,12 +236,14 @@ async def _setup_entry(
     *,
     vehicle_ids: tuple[str, ...] = ("vehicle-123",),
     include_climate: bool = False,
+    include_windows: bool = False,
     region: int = 4,
     climate_temperature_unit: str | None = "°C",
 ) -> MockConfigEntry:
     _ProgrammableVehicleManager.instances.clear()
     _ProgrammableVehicleManager.vehicle_ids_to_load = vehicle_ids
     _ProgrammableVehicleManager.include_climate = include_climate
+    _ProgrammableVehicleManager.include_windows = include_windows
     _ProgrammableVehicleManager.climate_temperature_unit = climate_temperature_unit
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -361,6 +400,458 @@ async def test_lock_service_reports_real_confirmation_then_observed_sync(
     assert datetime.fromisoformat(state.attributes["completed_at"]).tzinfo is not None
     assert "action_id" not in state.attributes
     assert "raw_response" not in state.attributes
+
+
+@pytest.mark.parametrize(
+    (
+        "button_key",
+        "requested_state",
+        "expected_operation",
+        "expected_stage",
+        "expected_target",
+        "expected_message",
+    ),
+    [
+        (
+            "close_all_windows",
+            WINDOW_STATE.CLOSED,
+            "close_all_windows",
+            "synced",
+            (
+                "front-left closed; front-right closed; rear-left closed; "
+                "rear-right closed"
+            ),
+            "Requested windows are reported closed.",
+        ),
+        (
+            "open_all_windows",
+            WINDOW_STATE.OPEN,
+            "open_all_windows",
+            "unsynchronized",
+            (
+                "front-left open; front-right open; rear-left open; rear-right open "
+                "(verification uses reported-open/non-closed telemetry; exact "
+                "opening amount is unavailable)"
+            ),
+            (
+                "Vehicle reports the requested windows open/non-closed, but the "
+                "exact opening amount cannot be observed."
+            ),
+        ),
+        (
+            "vent_all_windows",
+            WINDOW_STATE.VENTILATION,
+            "vent_all_windows",
+            "unsynchronized",
+            (
+                "front-left vent; front-right vent; rear-left vent; rear-right vent "
+                "(verification uses reported-open/non-closed telemetry; exact "
+                "opening amount is unavailable)"
+            ),
+            (
+                "Vehicle reports the requested windows open/non-closed, but the "
+                "exact opening amount cannot be observed."
+            ),
+        ),
+    ],
+    ids=["close", "open", "vent"],
+)
+async def test_all_window_buttons_publish_truthful_observed_lifecycle(
+    hass,
+    enable_custom_integrations,
+    button_key: str,
+    requested_state: WINDOW_STATE,
+    expected_operation: str,
+    expected_stage: str,
+    expected_target: str,
+    expected_message: str,
+) -> None:
+    """Each whole-window HA button reports only what boolean telemetry proves."""
+    await _setup_entry(hass, include_windows=True)
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    button_entity_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{DOMAIN}_vehicle-123_{button_key}"
+    )
+    assert lifecycle_entity_id is not None
+    assert button_entity_id is not None
+
+    observed_stages: list[str] = []
+
+    @callback
+    def capture_lifecycle(event) -> None:
+        if event.data["entity_id"] != lifecycle_entity_id:
+            return
+        if (new_state := event.data["new_state"]) is not None:
+            observed_stages.append(new_state.state)
+
+    remove_listener = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
+    try:
+        with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
+            await hass.services.async_call(
+                "button",
+                "press",
+                {ATTR_ENTITY_ID: button_entity_id},
+                blocking=True,
+            )
+            await hass.async_block_till_done()
+    finally:
+        remove_listener()
+
+    requested = {
+        "front_left": requested_state,
+        "front_right": requested_state,
+        "back_left": requested_state,
+        "back_right": requested_state,
+    }
+    manager = _ProgrammableVehicleManager.instances[-1]
+    assert manager.window_calls == [requested]
+    assert observed_stages == [
+        "sending",
+        "accepted",
+        "waiting_for_vehicle",
+        "vehicle_confirmed",
+        "syncing",
+        expected_stage,
+    ]
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == expected_stage
+    assert state.attributes["operation"] == expected_operation
+    assert state.attributes["target"] == expected_target
+    assert state.attributes["message"] == expected_message
+    assert "action_id" not in state.attributes
+    assert "raw_response" not in state.attributes
+
+
+@pytest.mark.parametrize(
+    (
+        "cover_key",
+        "service",
+        "service_data",
+        "request_position",
+        "requested_state",
+        "expected_stage",
+        "expected_target",
+    ),
+    [
+        (
+            "front_left_window_is_open",
+            "close_cover",
+            {},
+            "front_left",
+            WINDOW_STATE.CLOSED,
+            "synced",
+            "front-left closed",
+        ),
+        (
+            "front_right_window_is_open",
+            "open_cover",
+            {},
+            "front_right",
+            WINDOW_STATE.OPEN,
+            "unsynchronized",
+            (
+                "front-right open (verification uses reported-open/non-closed "
+                "telemetry; exact opening amount is unavailable)"
+            ),
+        ),
+        (
+            "back_left_window_is_open",
+            "set_cover_position",
+            {ATTR_POSITION: 25},
+            "back_left",
+            WINDOW_STATE.VENTILATION,
+            "unsynchronized",
+            (
+                "rear-left vent (verification uses reported-open/non-closed "
+                "telemetry; exact opening amount is unavailable)"
+            ),
+        ),
+        (
+            "back_right_window_is_open",
+            "set_cover_position",
+            {ATTR_POSITION: 100},
+            "back_right",
+            WINDOW_STATE.OPEN,
+            "unsynchronized",
+            (
+                "rear-right open (verification uses reported-open/non-closed "
+                "telemetry; exact opening amount is unavailable)"
+            ),
+        ),
+    ],
+    ids=["front-left-close", "front-right-open", "rear-left-vent", "rear-right-set"],
+)
+async def test_each_individual_window_cover_uses_the_shared_truthful_lifecycle(
+    hass,
+    enable_custom_integrations,
+    cover_key: str,
+    service: str,
+    service_data: dict[str, int],
+    request_position: str,
+    requested_state: WINDOW_STATE,
+    expected_stage: str,
+    expected_target: str,
+) -> None:
+    """All four public cover entrypoints serialize through the vehicle lifecycle."""
+    await _setup_entry(hass, include_windows=True)
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    cover_entity_id = registry.async_get_entity_id(
+        "cover", DOMAIN, f"{DOMAIN}_vehicle-123_{cover_key}"
+    )
+    assert lifecycle_entity_id is not None
+    assert cover_entity_id is not None
+
+    with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
+        await hass.services.async_call(
+            "cover",
+            service,
+            {ATTR_ENTITY_ID: cover_entity_id, **service_data},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+    manager = _ProgrammableVehicleManager.instances[-1]
+    assert manager.window_calls == [{request_position: requested_state}]
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == expected_stage
+    assert state.attributes["operation"] == "set_windows"
+    assert state.attributes["target"] == expected_target
+    if requested_state is WINDOW_STATE.CLOSED:
+        assert state.attributes["message"] == "Requested windows are reported closed."
+    else:
+        assert state.attributes["message"] == (
+            "Vehicle reports the requested windows open/non-closed, but the exact "
+            "opening amount cannot be observed."
+        )
+
+
+async def test_single_window_close_ignores_unrequested_unknown_windows(
+    hass, enable_custom_integrations
+) -> None:
+    """Only windows in the vendor request participate in synchronization."""
+    await _setup_entry(hass, include_windows=True)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    vehicle = manager.vehicles["vehicle-123"]
+    vehicle.front_left_window_is_open = True
+    vehicle.front_right_window_is_open = None
+    vehicle.back_left_window_is_open = None
+    vehicle.back_right_window_is_open = None
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    cover_entity_id = registry.async_get_entity_id(
+        "cover", DOMAIN, f"{DOMAIN}_vehicle-123_front_left_window_is_open"
+    )
+    assert lifecycle_entity_id is not None
+    assert cover_entity_id is not None
+
+    with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
+        await hass.services.async_call(
+            "cover",
+            "close_cover",
+            {ATTR_ENTITY_ID: cover_entity_id},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "synced"
+    assert state.attributes["target"] == "front-left closed"
+    assert vehicle.front_left_window_is_open is False
+    assert vehicle.front_right_window_is_open is None
+    assert vehicle.back_left_window_is_open is None
+    assert vehicle.back_right_window_is_open is None
+
+
+@pytest.mark.parametrize(
+    ("service", "requested_state", "expected_target", "expected_message"),
+    [
+        (
+            "close_cover",
+            WINDOW_STATE.CLOSED,
+            "front-left closed",
+            (
+                "Vehicle confirmed the operation, but not all requested windows are "
+                "reported closed."
+            ),
+        ),
+        (
+            "open_cover",
+            WINDOW_STATE.OPEN,
+            (
+                "front-left open (verification uses reported-open/non-closed "
+                "telemetry; exact opening amount is unavailable)"
+            ),
+            (
+                "Vehicle does not report all requested windows open/non-closed; the "
+                "exact opening amount cannot be observed."
+            ),
+        ),
+    ],
+    ids=["close", "open"],
+)
+async def test_unknown_window_observation_never_counts_as_synchronized(
+    hass,
+    enable_custom_integrations,
+    service: str,
+    requested_state: WINDOW_STATE,
+    expected_target: str,
+    expected_message: str,
+) -> None:
+    """A missing requested boolean remains unsynchronized after vendor SUCCESS."""
+    await _setup_entry(hass, include_windows=True)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    manager.synchronize_cached_state = False
+    manager.vehicles["vehicle-123"].front_left_window_is_open = None
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    cover_entity_id = registry.async_get_entity_id(
+        "cover", DOMAIN, f"{DOMAIN}_vehicle-123_front_left_window_is_open"
+    )
+    assert lifecycle_entity_id is not None
+    assert cover_entity_id is not None
+
+    with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
+        await hass.services.async_call(
+            "cover",
+            service,
+            {ATTR_ENTITY_ID: cover_entity_id},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+    assert manager.window_calls == [{"front_left": requested_state}]
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "unsynchronized"
+    assert state.attributes["target"] == expected_target
+    assert state.attributes["message"] == expected_message
+
+
+async def test_window_actions_reject_public_overlap_on_the_same_vehicle(
+    hass, enable_custom_integrations
+) -> None:
+    """A public cover action cannot bypass a whole-window operation in flight."""
+    await _setup_entry(hass, include_windows=True)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    send_started = Event()
+    release_send = Event()
+    manager.send_block_started = send_started
+    manager.send_block_release = release_send
+    registry = er.async_get(hass)
+    close_all_entity_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{DOMAIN}_vehicle-123_close_all_windows"
+    )
+    cover_entity_id = registry.async_get_entity_id(
+        "cover", DOMAIN, f"{DOMAIN}_vehicle-123_front_right_window_is_open"
+    )
+    assert close_all_entity_id is not None
+    assert cover_entity_id is not None
+
+    with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
+        first_action = hass.async_create_task(
+            hass.services.async_call(
+                "button",
+                "press",
+                {ATTR_ENTITY_ID: close_all_entity_id},
+                blocking=True,
+            )
+        )
+        assert await hass.async_add_executor_job(send_started.wait, 5)
+
+        with pytest.raises(HomeAssistantError, match="Another vehicle action"):
+            await hass.services.async_call(
+                "cover",
+                "open_cover",
+                {ATTR_ENTITY_ID: cover_entity_id},
+                blocking=True,
+            )
+
+        release_send.set()
+        await first_action
+        await hass.async_block_till_done()
+
+    assert manager.send_calls == 1
+    assert manager.window_calls == [
+        {
+            "front_left": WINDOW_STATE.CLOSED,
+            "front_right": WINDOW_STATE.CLOSED,
+            "back_left": WINDOW_STATE.CLOSED,
+            "back_right": WINDOW_STATE.CLOSED,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_stage"),
+    [
+        ("send_error", "failed"),
+        (ORDER_STATUS.FAILED, "rejected"),
+        (ORDER_STATUS.TIMEOUT, "timeout"),
+        ("poll_error", "interrupted"),
+    ],
+    ids=["failed", "rejected", "timeout", "interrupted"],
+)
+async def test_window_button_preserves_non_success_lifecycle_results(
+    hass,
+    enable_custom_integrations,
+    outcome: object,
+    expected_stage: str,
+) -> None:
+    """Window-specific observation never overwrites a non-success terminal result."""
+    await _setup_entry(hass, include_windows=True)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    if outcome == "send_error":
+        manager.send_error = ConnectionError("vendor network unavailable")
+    elif outcome == "poll_error":
+        manager.poll_error = ConnectionError("confirmation connection lost")
+    else:
+        manager.action_result = outcome
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    button_entity_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{DOMAIN}_vehicle-123_close_all_windows"
+    )
+    assert lifecycle_entity_id is not None
+    assert button_entity_id is not None
+
+    error_context = (
+        pytest.raises(HomeAssistantError, match="Failed to close all windows")
+        if outcome == "send_error"
+        else nullcontext()
+    )
+    with error_context:
+        with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
+            await hass.services.async_call(
+                "button",
+                "press",
+                {ATTR_ENTITY_ID: button_entity_id},
+                blocking=True,
+            )
+            await hass.async_block_till_done()
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == expected_stage
+    assert state.attributes["operation"] == "close_all_windows"
+    assert state.attributes["target"] == (
+        "front-left closed; front-right closed; rear-left closed; rear-right closed"
+    )
+    assert datetime.fromisoformat(state.attributes["completed_at"]).tzinfo is not None
 
 
 async def test_manufacturer_failed_result_is_reported_as_vehicle_rejected(

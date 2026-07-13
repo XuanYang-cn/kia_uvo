@@ -68,6 +68,7 @@ from .action import (
     VehicleActionStage,
     VehicleActionStatus,
 )
+from .window_action import WindowActionTarget
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -433,6 +434,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         *,
         target: str | None = None,
         target_observed: Callable[[], bool | None] | None = None,
+        exact_target_is_observable: bool = True,
+        observed_message: Callable[[bool | None], str] | None = None,
     ) -> None:
         """Execute one complete public operation while its vehicle gate is held."""
         status = VehicleActionStatus.sending(operation, target)
@@ -449,25 +452,37 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         if target_observed is None:
             await self._async_refresh_cached_after_action()
             return
-        await self._async_sync_observed_action(vehicle_id, status, target_observed)
+        await self._async_sync_observed_action(
+            vehicle_id,
+            status,
+            target_observed,
+            exact_target_is_observable=exact_target_is_observable,
+            observed_message=observed_message,
+        )
 
     async def _async_sync_observed_action(
         self,
         vehicle_id: str,
         status: VehicleActionStatus,
         target_observed: Callable[[], bool | None],
+        *,
+        exact_target_is_observable: bool = True,
+        observed_message: Callable[[bool | None], str] | None = None,
     ) -> None:
         """Refresh cached facts and publish whether they match a confirmed action."""
         status = status.transition(VehicleActionStage.SYNCING)
         await self._async_set_vehicle_action_status(vehicle_id, status)
         refreshed = await self._async_refresh_cached_after_action()
+        observed = target_observed() if refreshed else None
         stage = (
             VehicleActionStage.SYNCED
-            if refreshed and target_observed() is True
+            if exact_target_is_observable and observed is True
             else VehicleActionStage.UNSYNCHRONIZED
         )
+        message = observed_message(observed) if observed_message is not None else None
         await self._async_set_vehicle_action_status(
-            vehicle_id, status.transition(stage, completed=True)
+            vehicle_id,
+            status.transition(stage, completed=True, message=message),
         )
 
     def climate_temperature_range(self, vehicle_id: str) -> tuple[float, ...]:
@@ -572,6 +587,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         *,
         target: str | None = None,
         target_observed: Callable[[], bool | None] | None = None,
+        exact_target_is_observable: bool = True,
+        observed_message: Callable[[bool | None], str] | None = None,
     ) -> None:
         """Serialize and execute one public vehicle operation."""
         async with self._async_vehicle_action_gate(vehicle_id, error_label):
@@ -582,7 +599,30 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                 error_label,
                 target=target,
                 target_observed=target_observed,
+                exact_target_is_observable=exact_target_is_observable,
+                observed_message=observed_message,
             )
+
+    async def _async_send_window_action(
+        self,
+        vehicle_id: str,
+        operation: VehicleActionOperation,
+        options: WindowRequestOptions,
+        error_label: str,
+    ) -> None:
+        """Send one window request with honest boolean observation semantics."""
+        target = WindowActionTarget.from_options(options)
+        vehicle = self.vehicle_manager.vehicles[vehicle_id]
+        await self._async_send_action(
+            vehicle_id,
+            operation,
+            lambda: self.vehicle_manager.set_windows_state(vehicle_id, options),
+            error_label,
+            target=target.target,
+            target_observed=lambda: target.reported_state_matches(vehicle),
+            exact_target_is_observable=target.exact_target_is_observable,
+            observed_message=target.lifecycle_message,
+        )
 
     async def async_lock_vehicle(self, vehicle_id: str):
         await self._async_send_action(
@@ -876,10 +916,10 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_set_windows(
         self, vehicle_id: str, windowOptions: WindowRequestOptions
     ):
-        await self._async_send_action(
+        await self._async_send_window_action(
             vehicle_id,
             VehicleActionOperation.SET_WINDOWS,
-            lambda: self.vehicle_manager.set_windows_state(vehicle_id, windowOptions),
+            windowOptions,
             "set windows",
         )
 
@@ -898,10 +938,10 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             back_left=WINDOW_STATE.OPEN,
             back_right=WINDOW_STATE.OPEN,
         )
-        await self._async_send_action(
+        await self._async_send_window_action(
             vehicle_id,
             VehicleActionOperation.OPEN_ALL_WINDOWS,
-            lambda: self.vehicle_manager.set_windows_state(vehicle_id, options),
+            options,
             "open all windows",
         )
 
@@ -912,10 +952,10 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             back_left=WINDOW_STATE.CLOSED,
             back_right=WINDOW_STATE.CLOSED,
         )
-        await self._async_send_action(
+        await self._async_send_window_action(
             vehicle_id,
             VehicleActionOperation.CLOSE_ALL_WINDOWS,
-            lambda: self.vehicle_manager.set_windows_state(vehicle_id, options),
+            options,
             "close all windows",
         )
 
@@ -926,10 +966,10 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             back_left=WINDOW_STATE.VENTILATION,
             back_right=WINDOW_STATE.VENTILATION,
         )
-        await self._async_send_action(
+        await self._async_send_window_action(
             vehicle_id,
             VehicleActionOperation.VENT_ALL_WINDOWS,
-            lambda: self.vehicle_manager.set_windows_state(vehicle_id, options),
+            options,
             "vent all windows",
         )
 
