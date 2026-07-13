@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Final
+from typing import Any, Final
 from datetime import date
 
 from hyundai_kia_connect_api import Vehicle
@@ -28,6 +28,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CHARGING_CURRENTS, DOMAIN, DYNAMIC_UNIT
+from .coordinator import HyundaiKiaConnectDataUpdateCoordinator
 from .entity import HyundaiKiaConnectEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -437,6 +438,7 @@ async def async_setup_entry(
         entities.append(
             VehicleEntity(coordinator, coordinator.vehicle_manager.vehicles[vehicle_id])
         )
+        entities.append(VehicleActionStatusEntity(coordinator, vehicle))
     async_add_entities(entities)
     return True
 
@@ -487,6 +489,30 @@ class HyundaiKiaConnectSensor(SensorEntity, HyundaiKiaConnectEntity):
             return {"address": getattr(self.vehicle, "_geocode_address")}
         elif self.entity_description.key == "dtc_count":
             return {"DTC Text": getattr(self.vehicle, "dtc_descriptions")}
+
+
+class VehicleActionStatusEntity(SensorEntity, HyundaiKiaConnectEntity):
+    """Expose one stable, read-only action lifecycle per vehicle."""
+
+    _attr_translation_key = "vehicle_action_status"
+
+    def __init__(
+        self,
+        coordinator: HyundaiKiaConnectDataUpdateCoordinator,
+        vehicle: Vehicle,
+    ) -> None:
+        super().__init__(coordinator, vehicle)
+        self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_action_status"
+
+    @property
+    def native_value(self) -> str:
+        """Return the stable lifecycle stage."""
+        return self.coordinator.vehicle_action_status(self.vehicle.id).stage.value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the readable lifecycle facts without API internals."""
+        return self.coordinator.vehicle_action_status(self.vehicle.id).as_attributes()
 
 
 class VehicleEntity(SensorEntity, HyundaiKiaConnectEntity):

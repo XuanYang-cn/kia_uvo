@@ -5,8 +5,7 @@ from __future__ import annotations
 import logging
 from time import sleep
 
-from hyundai_kia_connect_api import ClimateRequestOptions, Vehicle, VehicleManager
-from hyundai_kia_connect_api.exceptions import UnsupportedControlError
+from hyundai_kia_connect_api import ClimateRequestOptions, Vehicle
 
 from homeassistant.components.climate import ClimateEntity, ClimateEntityDescription
 from homeassistant.components.climate.const import (
@@ -18,7 +17,6 @@ from homeassistant.components.climate.const import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
@@ -48,7 +46,6 @@ PARALLEL_UPDATES = 1
 class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
     """Hyundai / Kia Connect Car Climate Control."""
 
-    vehicle_manager: VehicleManager
     vehicle: Vehicle
 
     # The python lib climate request is also treated as
@@ -92,7 +89,6 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
             icon="mdi:air-conditioner",
             unit_of_measurement=vehicle._air_temperature_unit,
         )
-        self.vehicle_manager = coordinator.vehicle_manager
         self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_climate_control"
 
         # set the Climate Request to the current actual state of the car
@@ -212,23 +208,12 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
     async def async_set_hvac_mode(self, hvac_mode):
         """Set the operation mode of the in-car climate control."""
 
-        try:
-            if hvac_mode == HVACMode.OFF:
-                await self.hass.async_add_executor_job(
-                    self.vehicle_manager.stop_climate,
-                    self.vehicle.id,
-                )
-            else:
-                await self.hass.async_add_executor_job(
-                    self.vehicle_manager.start_climate,
-                    self.vehicle.id,
-                    self.climate_config,
-                )
-        except UnsupportedControlError as ex:
-            raise HomeAssistantError(
-                f"Climate control not supported by this vehicle: {ex}"
-            ) from ex
-        self.coordinator.async_request_refresh()
+        if hvac_mode == HVACMode.OFF:
+            await self.coordinator.async_stop_climate(self.vehicle.id)
+        else:
+            await self.coordinator.async_start_climate(
+                self.vehicle.id, self.climate_config
+            )
         self.async_write_ha_state()
 
     async def async_set_temperature(self, **kwargs):
@@ -239,23 +224,12 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
         # activation is controlled separately, but if system is turned on
         # and temp has changed, send update to car
         if self.hvac_mode != HVACMode.OFF and old_temp != self.climate_config.set_temp:
-            try:
-                # Car does not accept changing the temp after starting the heating. So we have to turn off first
-                await self.hass.async_add_executor_job(
-                    self.vehicle_manager.stop_climate,
-                    self.vehicle.id,
-                )
-                # Wait, because the car ignores the start_climate command if it comes too fast after stopping
-                # TODO: replace with some more event driven method
-                await self.hass.async_add_executor_job(sleep, 5.0)
-                await self.hass.async_add_executor_job(
-                    self.vehicle_manager.start_climate,
-                    self.vehicle.id,
-                    self.climate_config,
-                )
-            except UnsupportedControlError as ex:
-                raise HomeAssistantError(
-                    f"Climate control not supported by this vehicle: {ex}"
-                ) from ex
-        self.coordinator.async_request_refresh()
+            # Car does not accept changing the temperature after climate starts,
+            # so preserve the existing stop/wait/start sequence through the
+            # coordinator's serialized lifecycle seam.
+            await self.coordinator.async_stop_climate(self.vehicle.id)
+            await self.hass.async_add_executor_job(sleep, 5.0)
+            await self.coordinator.async_start_climate(
+                self.vehicle.id, self.climate_config
+            )
         self.async_write_ha_state()
