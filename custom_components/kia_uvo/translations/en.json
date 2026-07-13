@@ -799,6 +799,9 @@
       }
     },
     "button": {
+      "check_cloud_cache": {
+        "name": "Check Cloud Cache"
+      },
       "force_refresh": {
         "name": "Force Refresh"
       },

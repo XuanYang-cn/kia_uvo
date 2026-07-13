@@ -270,6 +270,72 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self.async_set_updated_data(self.data)
 
+    @staticmethod
+    def _timestamp_advanced(before: object, after: object) -> bool:
+        """Return whether two trustworthy timestamps prove forward progress."""
+        return (
+            isinstance(before, dt.datetime)
+            and isinstance(after, dt.datetime)
+            and before.utcoffset() is not None
+            and after.utcoffset() is not None
+            and after > before
+        )
+
+    async def async_check_cloud_cache_vehicle(self, vehicle_id: str) -> None:
+        """Re-check one vehicle's cloud cache through the public lifecycle."""
+        async with self._async_vehicle_action_gate(vehicle_id, "check cloud cache"):
+            status = VehicleActionStatus.sending(
+                VehicleActionOperation.CHECK_CLOUD_CACHE, None
+            )
+            await self._async_set_vehicle_action_status(vehicle_id, status)
+            vehicle = self.vehicle_manager.vehicles[vehicle_id]
+            previous_scan = vehicle.last_scanned_at
+            try:
+                await self.async_check_and_refresh_token()
+                await self.hass.async_add_executor_job(
+                    self.vehicle_manager.update_vehicle_with_cached_state,
+                    vehicle_id,
+                )
+            except Exception as err:
+                await self._async_set_vehicle_action_status(
+                    vehicle_id,
+                    status.transition(
+                        VehicleActionStage.FAILED,
+                        completed=True,
+                        message="Cloud cache check failed.",
+                    ),
+                )
+                raise HomeAssistantError(f"Failed to check cloud cache: {err}") from err
+
+            if not self._timestamp_advanced(previous_scan, vehicle.last_scanned_at):
+                await self._async_set_vehicle_action_status(
+                    vehicle_id,
+                    status.transition(
+                        VehicleActionStage.FAILED,
+                        completed=True,
+                        message=(
+                            "Cloud cache check returned without a newer "
+                            "cloud-check time."
+                        ),
+                    ),
+                )
+                raise HomeAssistantError(
+                    "Cloud cache check failed because the cloud-check time did not advance"
+                )
+
+            self.async_set_updated_data(self.data)
+            await self._async_set_vehicle_action_status(
+                vehicle_id,
+                status.transition(
+                    VehicleActionStage.COMPLETED,
+                    completed=True,
+                    message=(
+                        "Cloud cache check completed. This does not mean the vehicle "
+                        "reported new data."
+                    ),
+                ),
+            )
+
     async def async_force_update_all(self) -> None:
         """Force refresh vehicle data and update it."""
         await self.async_check_and_refresh_token()

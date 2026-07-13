@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.const import (
+    ATTR_DEVICE_ID,
     ATTR_ENTITY_ID,
     ATTR_TEMPERATURE,
     CONF_PASSWORD,
@@ -49,6 +50,8 @@ class _ProgrammableVehicleManager:
     include_climate = False
     include_windows = False
     climate_temperature_unit: str | None = "°C"
+    initial_last_scanned_at: datetime | None = None
+    initial_last_updated_at: datetime | None = None
 
     def __init__(
         self,
@@ -79,6 +82,8 @@ class _ProgrammableVehicleManager:
                 model="CN7",
                 VIN=f"test-vin-{index}",
             )
+            vehicle.last_scanned_at = type(self).initial_last_scanned_at
+            vehicle.last_updated_at = type(self).initial_last_updated_at
             vehicle.is_locked = False
             if type(self).include_climate:
                 vehicle.air_control_is_on = False
@@ -104,7 +109,12 @@ class _ProgrammableVehicleManager:
         self.refresh_block_started: Event | None = None
         self.refresh_block_release: Event | None = None
         self.cached_all_calls = 0
+        self.cached_vehicle_calls: list[str] = []
+        self.cached_vehicle_error: Exception | None = None
+        self.cached_vehicle_next_scanned_at: datetime | None = None
+        self.cached_vehicle_updates_scan = True
         self.conditional_force_checks = 0
+        self.force_vehicle_calls: list[str] = []
         self.send_error: Exception | None = None
         self.synchronize_cached_state = True
         self.requested_lock_targets: dict[str, bool] = {}
@@ -152,6 +162,22 @@ class _ProgrammableVehicleManager:
                         "back_right": "back_right_window_is_open",
                     }[position]
                     setattr(vehicle, observation, target is not WINDOW_STATE.CLOSED)
+
+    def update_vehicle_with_cached_state(self, vehicle_id: str) -> None:
+        self.cached_vehicle_calls.append(vehicle_id)
+        if self.refresh_block_started is not None:
+            self.refresh_block_started.set()
+            assert self.refresh_block_release is not None
+            self.refresh_block_release.wait(timeout=5)
+        if self.cached_vehicle_updates_scan:
+            self.vehicles[vehicle_id].last_scanned_at = (
+                self.cached_vehicle_next_scanned_at or datetime.now(timezone.utc)
+            )
+        if self.cached_vehicle_error is not None:
+            raise self.cached_vehicle_error
+
+    def force_refresh_vehicle_state(self, vehicle_id: str) -> None:
+        self.force_vehicle_calls.append(vehicle_id)
 
     def lock(self, vehicle_id: str) -> object:
         self.send_calls += 1
@@ -250,6 +276,8 @@ async def _setup_entry(
     include_windows: bool = False,
     region: int = 4,
     climate_temperature_unit: str | None = "°C",
+    initial_last_scanned_at: datetime | None = None,
+    initial_last_updated_at: datetime | None = None,
     options: dict | None = None,
 ) -> MockConfigEntry:
     _ProgrammableVehicleManager.instances.clear()
@@ -257,6 +285,8 @@ async def _setup_entry(
     _ProgrammableVehicleManager.include_climate = include_climate
     _ProgrammableVehicleManager.include_windows = include_windows
     _ProgrammableVehicleManager.climate_temperature_unit = climate_temperature_unit
+    _ProgrammableVehicleManager.initial_last_scanned_at = initial_last_scanned_at
+    _ProgrammableVehicleManager.initial_last_updated_at = initial_last_updated_at
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Hyundai China driver@example.test",
@@ -325,6 +355,7 @@ async def test_force_refresh_threshold_never_shortens_polling_interval(
 def test_public_operation_values_are_explicit_and_stable() -> None:
     """User-visible operation values cannot depend on mutable error wording."""
     assert {operation.value for operation in VehicleActionOperation} == {
+        "check_cloud_cache",
         "close_all_windows",
         "close_charge_port",
         "lock",
@@ -351,6 +382,7 @@ def test_public_operation_values_are_explicit_and_stable() -> None:
 
     assert {stage.value for stage in VehicleActionStage} == {
         "accepted",
+        "completed",
         "failed",
         "idle",
         "interrupted",
@@ -363,6 +395,245 @@ def test_public_operation_values_are_explicit_and_stable() -> None:
         "vehicle_confirmed",
         "waiting_for_vehicle",
     }
+
+
+async def test_cache_check_button_completes_without_claiming_vehicle_sync(
+    hass, enable_custom_integrations
+) -> None:
+    """The public cache button reports a check, not a new vehicle report."""
+    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
+    next_scan = datetime(2026, 7, 14, 2, tzinfo=timezone.utc)
+    vehicle_data_at = datetime(2026, 7, 13, 23, tzinfo=timezone.utc)
+    await _setup_entry(
+        hass,
+        initial_last_scanned_at=initial_scan,
+        initial_last_updated_at=vehicle_data_at,
+    )
+    manager = _ProgrammableVehicleManager.instances[-1]
+    manager.cached_vehicle_next_scanned_at = next_scan
+    registry = er.async_get(hass)
+    cache_button_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
+    )
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    scanned_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_scanned_at"
+    )
+    updated_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_updated_at"
+    )
+    assert cache_button_id is not None
+    assert lifecycle_entity_id is not None
+    assert scanned_entity_id is not None
+    assert updated_entity_id is not None
+    observed_stages: list[str] = []
+
+    @callback
+    def capture_lifecycle(event) -> None:
+        if event.data["entity_id"] == lifecycle_entity_id:
+            observed_stages.append(event.data["new_state"].state)
+
+    unsubscribe = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
+    try:
+        await hass.services.async_call(
+            "button",
+            "press",
+            {ATTR_ENTITY_ID: cache_button_id},
+            blocking=True,
+        )
+    finally:
+        unsubscribe()
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert observed_stages == ["sending", "completed"]
+    assert state.state == "completed"
+    assert state.attributes["operation"] == "check_cloud_cache"
+    assert state.attributes["target"] is None
+    assert state.attributes["message"] == (
+        "Cloud cache check completed. This does not mean the vehicle reported new data."
+    )
+    assert hass.states.get(scanned_entity_id).state == next_scan.isoformat()
+    assert hass.states.get(updated_entity_id).state == vehicle_data_at.isoformat()
+    assert manager.cached_vehicle_calls == ["vehicle-123"]
+    assert manager.force_vehicle_calls == []
+    assert manager.conditional_force_checks == 0
+
+
+async def test_cache_check_failure_is_not_completed_when_attempt_time_advances(
+    hass, enable_custom_integrations
+) -> None:
+    """A failed HTTP attempt stays failed even when last_scanned_at advances."""
+    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
+    attempted_scan = datetime(2026, 7, 14, 2, tzinfo=timezone.utc)
+    vehicle_data_at = datetime(2026, 7, 13, 23, tzinfo=timezone.utc)
+    await _setup_entry(
+        hass,
+        initial_last_scanned_at=initial_scan,
+        initial_last_updated_at=vehicle_data_at,
+    )
+    manager = _ProgrammableVehicleManager.instances[-1]
+    manager.cached_vehicle_next_scanned_at = attempted_scan
+    manager.cached_vehicle_error = RuntimeError("synthetic cache failure")
+    registry = er.async_get(hass)
+    cache_button_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
+    )
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    scanned_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_scanned_at"
+    )
+    updated_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_updated_at"
+    )
+    assert cache_button_id is not None
+    assert lifecycle_entity_id is not None
+    assert scanned_entity_id is not None
+    assert updated_entity_id is not None
+
+    with pytest.raises(HomeAssistantError, match="Failed to check cloud cache"):
+        await hass.services.async_call(
+            "button",
+            "press",
+            {ATTR_ENTITY_ID: cache_button_id},
+            blocking=True,
+        )
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "failed"
+    assert state.attributes["operation"] == "check_cloud_cache"
+    assert state.attributes["message"] == "Cloud cache check failed."
+    assert hass.states.get(scanned_entity_id).state == attempted_scan.isoformat()
+    assert hass.states.get(updated_entity_id).state == vehicle_data_at.isoformat()
+    assert manager.force_vehicle_calls == []
+
+
+async def test_cache_check_requires_cloud_check_time_to_advance(
+    hass, enable_custom_integrations
+) -> None:
+    """A normal return without a newer scan timestamp fails closed."""
+    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
+    await _setup_entry(hass, initial_last_scanned_at=initial_scan)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    manager.cached_vehicle_updates_scan = False
+    registry = er.async_get(hass)
+    cache_button_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
+    )
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    assert cache_button_id is not None
+    assert lifecycle_entity_id is not None
+
+    with pytest.raises(HomeAssistantError, match="cloud-check time did not advance"):
+        await hass.services.async_call(
+            "button",
+            "press",
+            {ATTR_ENTITY_ID: cache_button_id},
+            blocking=True,
+        )
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "failed"
+    assert state.attributes["message"] == (
+        "Cloud cache check returned without a newer cloud-check time."
+    )
+    assert manager.force_vehicle_calls == []
+
+
+async def test_update_service_checks_only_the_selected_vehicle(
+    hass, enable_custom_integrations
+) -> None:
+    """The public update service shares the per-vehicle cache lifecycle."""
+    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
+    next_scan = datetime(2026, 7, 14, 2, tzinfo=timezone.utc)
+    await _setup_entry(
+        hass,
+        vehicle_ids=("vehicle-123", "vehicle-456"),
+        initial_last_scanned_at=initial_scan,
+    )
+    manager = _ProgrammableVehicleManager.instances[-1]
+    manager.cached_vehicle_next_scanned_at = next_scan
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "vehicle-456")})
+    registry = er.async_get(hass)
+    selected_lifecycle_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-456_action_status"
+    )
+    other_lifecycle_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    assert device is not None
+    assert selected_lifecycle_id is not None
+    assert other_lifecycle_id is not None
+
+    await hass.services.async_call(
+        DOMAIN,
+        "update",
+        {ATTR_DEVICE_ID: device.id},
+        blocking=True,
+    )
+
+    assert manager.cached_vehicle_calls == ["vehicle-456"]
+    assert manager.force_vehicle_calls == []
+    selected_state = hass.states.get(selected_lifecycle_id)
+    other_state = hass.states.get(other_lifecycle_id)
+    assert selected_state is not None
+    assert other_state is not None
+    assert selected_state.state == "completed"
+    assert selected_state.attributes["operation"] == "check_cloud_cache"
+    assert other_state.state == "idle"
+
+
+async def test_cancelled_cache_check_is_interrupted_without_force(
+    hass, enable_custom_integrations
+) -> None:
+    """Cancellation records interruption and never falls through to force."""
+    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
+    await _setup_entry(hass, initial_last_scanned_at=initial_scan)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    blocked = Event()
+    release = Event()
+    manager.refresh_block_started = blocked
+    manager.refresh_block_release = release
+    registry = er.async_get(hass)
+    cache_button_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
+    )
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    assert cache_button_id is not None
+    assert lifecycle_entity_id is not None
+
+    task = hass.async_create_task(
+        hass.services.async_call(
+            "button",
+            "press",
+            {ATTR_ENTITY_ID: cache_button_id},
+            blocking=True,
+        )
+    )
+    assert await hass.async_add_executor_job(blocked.wait, 5)
+    sending_state = hass.states.get(lifecycle_entity_id)
+    assert sending_state is not None
+    assert sending_state.state == "sending"
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "interrupted"
+    assert state.attributes["operation"] == "check_cloud_cache"
+    assert manager.force_vehicle_calls == []
 
 
 async def test_each_vehicle_exposes_one_idle_action_status_sensor(

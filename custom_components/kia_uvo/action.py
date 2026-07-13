@@ -11,6 +11,7 @@ from typing import Any
 class VehicleActionOperation(StrEnum):
     """Stable user-visible vehicle operations."""
 
+    CHECK_CLOUD_CACHE = "check_cloud_cache"
     LOCK = "lock"
     UNLOCK = "unlock"
     OPEN_CHARGE_PORT = "open_charge_port"
@@ -40,6 +41,7 @@ class VehicleActionStage(StrEnum):
 
     IDLE = "idle"
     SENDING = "sending"
+    COMPLETED = "completed"
     ACCEPTED = "accepted"
     WAITING_FOR_VEHICLE = "waiting_for_vehicle"
     VEHICLE_CONFIRMED = "vehicle_confirmed"
@@ -55,6 +57,7 @@ class VehicleActionStage(StrEnum):
 _STAGE_MESSAGES = {
     VehicleActionStage.IDLE: "No vehicle operation has been recorded.",
     VehicleActionStage.SENDING: "Sending vehicle operation.",
+    VehicleActionStage.COMPLETED: "Operation completed.",
     VehicleActionStage.ACCEPTED: "Cloud accepted the vehicle operation.",
     VehicleActionStage.WAITING_FOR_VEHICLE: (
         "Waiting for the vehicle to confirm the operation."

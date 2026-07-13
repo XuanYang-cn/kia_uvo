@@ -70,3 +70,9 @@ class TestButtonEnabledFn:
         vehicle = _make_vehicle()
         description = _find_description("force_refresh")
         assert description.enabled_fn(vehicle) is True
+
+    @pytest.mark.asyncio
+    async def test_cloud_cache_check_enabled_by_default(self):
+        vehicle = _make_vehicle()
+        description = _find_description("check_cloud_cache")
+        assert description.enabled_fn(vehicle) is True

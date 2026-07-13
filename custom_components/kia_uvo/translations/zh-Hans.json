@@ -372,6 +372,9 @@
       }
     },
     "button": {
+      "check_cloud_cache": {
+        "name": "重新检查云端缓存"
+      },
       "force_refresh": {
         "name": "Force Refresh"
       }
