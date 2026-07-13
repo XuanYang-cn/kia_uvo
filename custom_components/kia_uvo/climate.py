@@ -1,4 +1,4 @@
-"""Switches for Hyundai / Kia Connect integration."""
+"""Climate entities for Hyundai / Kia Connect integration."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from hyundai_kia_connect_api import ClimateRequestOptions, Vehicle
 
 from homeassistant.components.climate import ClimateEntity, ClimateEntityDescription
 from homeassistant.components.climate.const import (
+    ATTR_HVAC_MODE,
     ClimateEntityFeature,
     HVACAction,
     HVACMode,
@@ -86,9 +87,16 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
             key="climate_control",
             translation_key="climate_control",
             icon="mdi:air-conditioner",
-            unit_of_measurement=vehicle._air_temperature_unit,
         )
         self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_climate_control"
+        api_temperature_range = getattr(
+            coordinator.vehicle_manager.api, "temperature_range", None
+        )
+        self._temperature_range = tuple(
+            float(value)
+            for value in api_temperature_range
+            or (value * 0.5 for value in range(28, 60))
+        )
 
         # set the Climate Request to the current actual state of the car
         self.climate_config = ClimateRequestOptions(
@@ -101,9 +109,19 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
     @property
     def temperature_unit(self) -> str:
         """Get the Cars Climate Control Temperature Unit."""
-        if self.vehicle._air_temperature_unit:
+        return self._vehicle_temperature_unit() or UnitOfTemperature.CELSIUS
+
+    def _vehicle_temperature_unit(self) -> UnitOfTemperature | None:
+        """Return a recognized manufacturer temperature unit, if available."""
+        try:
             return UnitOfTemperature(self.vehicle._air_temperature_unit)
-        return UnitOfTemperature.CELSIUS
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def available(self) -> bool:
+        """Fail closed when the manufacturer temperature unit is not usable."""
+        return super().available and self._vehicle_temperature_unit() is not None
 
     @property
     def current_temperature(self) -> float | None:
@@ -119,22 +137,27 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
     @property
     def target_temperature_step(self) -> float | None:
         """Get the step size for adjusting the in-car target temperature."""
-        # TODO: get from lib
-        return 0.5
+        if len(self._temperature_range) < 2:
+            return None
+        return min(
+            later - earlier
+            for earlier, later in zip(
+                self._temperature_range, self._temperature_range[1:]
+            )
+            if later > earlier
+        )
 
     # TODO: unknown
     @property
     def min_temp(self) -> float:
         """Get the minimum settable temperature."""
-        # TODO: get from lib
-        return 14
+        return min(self._temperature_range)
 
     # TODO: unknown
     @property
     def max_temp(self) -> float:
         """Get the maximum settable temperature."""
-        # TODO: get from lib
-        return 30
+        return max(self._temperature_range)
 
     @property
     def hvac_mode(self) -> str:
@@ -143,20 +166,7 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
         if not self.vehicle.air_control_is_on:
             return HVACMode.OFF
 
-        # Cheating: there is no perfect mapping to either heat or cool,
-        # as the API can only set target temp and then decides: so we
-        # just derive the same by temperature change direction.
-        if (
-            self.current_temperature is not None
-            and self.climate_config.set_temp is not None
-        ):
-            if self.current_temperature > self.climate_config.set_temp:
-                return HVACMode.COOL
-            if self.current_temperature < self.climate_config.set_temp:
-                return HVACMode.HEAT
-
-        # TODO: what could be a sensible answer if target temp is reached?
-        return HVACMode.AUTO
+        return HVACMode.HEAT_COOL
 
     @property
     def hvac_action(self) -> str | None:
@@ -193,10 +203,7 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
         """Supported in-car climate control modes."""
         return [
             HVACMode.OFF,
-            # if only heater is activated
-            HVACMode.HEAT,
-            # if only AC is activated
-            HVACMode.COOL,
+            HVACMode.HEAT_COOL,
         ]
 
     @property
@@ -210,19 +217,32 @@ class HyundaiKiaCarClimateControlSwitch(HyundaiKiaConnectEntity, ClimateEntity):
         if hvac_mode == HVACMode.OFF:
             await self.coordinator.async_stop_climate(self.vehicle.id)
         else:
+            self.climate_config.climate = True
             await self.coordinator.async_start_climate(
                 self.vehicle.id, self.climate_config
             )
         self.async_write_ha_state()
 
     async def async_set_temperature(self, **kwargs):
-        """Set the desired in-car temperature. Does not turn on the AC."""
+        """Set the target, optionally starting climate in the same public call."""
         old_temp = self.climate_config.set_temp
-        self.climate_config.set_temp = kwargs.get(ATTR_TEMPERATURE)
+        requested_temp = kwargs.get(ATTR_TEMPERATURE)
+        if requested_temp is not None:
+            self.climate_config.set_temp = (
+                self.coordinator.normalize_climate_temperature(requested_temp)
+            )
+        requested_mode = kwargs.get(ATTR_HVAC_MODE)
+        climate_was_on = self.vehicle.air_control_is_on is True
 
-        # activation is controlled separately, but if system is turned on
-        # and temp has changed, send update to car
-        if self.hvac_mode != HVACMode.OFF and old_temp != self.climate_config.set_temp:
+        if requested_mode == HVACMode.OFF:
+            if climate_was_on:
+                await self.coordinator.async_stop_climate(self.vehicle.id)
+        elif requested_mode is not None and not climate_was_on:
+            self.climate_config.climate = True
+            await self.coordinator.async_start_climate(
+                self.vehicle.id, self.climate_config
+            )
+        elif climate_was_on and old_temp != self.climate_config.set_temp:
             # The vehicle only accepts a changed temperature after a restart.
             # The coordinator keeps stop/wait/start under one gate and lifecycle.
             await self.coordinator.async_set_climate_temperature(

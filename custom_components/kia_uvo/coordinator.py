@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 import datetime as dt
 from datetime import timedelta
@@ -35,11 +36,13 @@ from homeassistant.const import (
     CONF_REGION,
     CONF_SCAN_INTERVAL,
     CONF_USERNAME,
+    UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     CONF_BRAND,
@@ -444,18 +447,79 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         if target_observed is None:
             await self._async_refresh_cached_after_action()
             return
+        await self._async_sync_observed_action(vehicle_id, status, target_observed)
+
+    async def _async_sync_observed_action(
+        self,
+        vehicle_id: str,
+        status: VehicleActionStatus,
+        target_observed: Callable[[], bool | None],
+    ) -> None:
+        """Refresh cached facts and publish whether they match a confirmed action."""
         status = status.transition(VehicleActionStage.SYNCING)
         await self._async_set_vehicle_action_status(vehicle_id, status)
         refreshed = await self._async_refresh_cached_after_action()
-        if refreshed and target_observed() is True:
-            status = status.transition(VehicleActionStage.SYNCED, completed=True)
-            await self._async_set_vehicle_action_status(vehicle_id, status)
-            return
-        status = status.transition(
-            VehicleActionStage.UNSYNCHRONIZED,
-            completed=True,
+        stage = (
+            VehicleActionStage.SYNCED
+            if refreshed and target_observed() is True
+            else VehicleActionStage.UNSYNCHRONIZED
         )
-        await self._async_set_vehicle_action_status(vehicle_id, status)
+        await self._async_set_vehicle_action_status(
+            vehicle_id, status.transition(stage, completed=True)
+        )
+
+    def normalize_climate_temperature(self, temperature: float) -> float:
+        """Snap display-converted input to a value the vehicle API accepts."""
+        api_temperature_range = getattr(
+            self.vehicle_manager.api, "temperature_range", None
+        )
+        supported = tuple(
+            float(value)
+            for value in api_temperature_range
+            or (value * 0.5 for value in range(28, 60))
+        )
+        requested = float(temperature)
+        normalized = min(supported, key=lambda value: abs(value - requested))
+        if abs(normalized - requested) > 0.1:
+            raise HomeAssistantError(
+                "Climate temperature must match a supported vehicle setting"
+            )
+        return normalized
+
+    def _climate_temperature_matches(
+        self,
+        vehicle_id: str,
+        requested_temperature: float | None,
+        requested_unit: str | None,
+    ) -> bool:
+        """Compare the observable target in the same native unit as the request."""
+        if requested_temperature is None:
+            return True
+        vehicle = self.vehicle_manager.vehicles[vehicle_id]
+        observed_temperature = vehicle.air_temperature
+        observed_unit = vehicle._air_temperature_unit
+        if (
+            observed_temperature is None
+            or observed_unit is None
+            or requested_unit is None
+        ):
+            return False
+        try:
+            normalized_observed = TemperatureConverter.convert(
+                observed_temperature,
+                UnitOfTemperature(observed_unit),
+                UnitOfTemperature(requested_unit),
+            )
+        except (TypeError, ValueError):
+            return False
+        return abs(normalized_observed - requested_temperature) <= 0.1
+
+    @staticmethod
+    def _climate_target(state: str, temperature: float | None, unit: str | None) -> str:
+        """Format a stable human-readable climate target."""
+        if temperature is None or unit is None:
+            return state
+        return f"{state} at {temperature:g} {unit}"
 
     async def _async_send_action(
         self,
@@ -525,12 +589,25 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
     async def async_start_climate(
         self, vehicle_id: str, climate_options: ClimateRequestOptions
     ):
+        request_options = replace(climate_options)
+        if request_options.set_temp is not None:
+            request_options.set_temp = self.normalize_climate_temperature(
+                request_options.set_temp
+            )
+        requested_temperature = request_options.set_temp
+        requested_unit = self.vehicle_manager.vehicles[vehicle_id]._air_temperature_unit
         await self._async_send_action(
             vehicle_id,
             VehicleActionOperation.START_CLIMATE,
-            lambda: self.vehicle_manager.start_climate(vehicle_id, climate_options),
+            lambda: self.vehicle_manager.start_climate(vehicle_id, request_options),
             "start climate",
-            target="on",
+            target=self._climate_target("on", requested_temperature, requested_unit),
+            target_observed=lambda: (
+                self.vehicle_manager.vehicles[vehicle_id].air_control_is_on is True
+                and self._climate_temperature_matches(
+                    vehicle_id, requested_temperature, requested_unit
+                )
+            ),
         )
 
     async def async_stop_climate(self, vehicle_id: str):
@@ -540,14 +617,23 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             lambda: self.vehicle_manager.stop_climate(vehicle_id),
             "stop climate",
             target="off",
+            target_observed=lambda: (
+                self.vehicle_manager.vehicles[vehicle_id].air_control_is_on is False
+            ),
         )
 
     async def async_set_climate_temperature(
         self, vehicle_id: str, climate_options: ClimateRequestOptions
     ) -> None:
         """Restart active climate as one serialized, user-visible operation."""
-        temperature = climate_options.set_temp
-        target = str(temperature) if temperature is not None else None
+        request_options = replace(climate_options)
+        if request_options.set_temp is not None:
+            request_options.set_temp = self.normalize_climate_temperature(
+                request_options.set_temp
+            )
+        temperature = request_options.set_temp
+        requested_unit = self.vehicle_manager.vehicles[vehicle_id]._air_temperature_unit
+        target = self._climate_target("on", temperature, requested_unit)
         error_label = "set climate temperature"
         async with self._async_vehicle_action_gate(vehicle_id, error_label):
             status = VehicleActionStatus.sending(
@@ -572,12 +658,22 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             status, confirmed = await self._async_execute_action_leg(
                 vehicle_id,
                 status,
-                lambda: self.vehicle_manager.start_climate(vehicle_id, climate_options),
+                lambda: self.vehicle_manager.start_climate(vehicle_id, request_options),
                 error_label,
-                confirmation_completes=True,
+                confirmation_completes=False,
             )
             if confirmed:
-                await self._async_refresh_cached_after_action()
+                await self._async_sync_observed_action(
+                    vehicle_id,
+                    status,
+                    lambda: (
+                        self.vehicle_manager.vehicles[vehicle_id].air_control_is_on
+                        is True
+                        and self._climate_temperature_matches(
+                            vehicle_id, temperature, requested_unit
+                        )
+                    ),
+                )
 
     async def async_start_charge(self, vehicle_id: str):
         await self._async_send_action(
