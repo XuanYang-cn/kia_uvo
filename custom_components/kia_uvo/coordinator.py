@@ -12,7 +12,6 @@ import asyncio
 
 from hyundai_kia_connect_api import (
     Vehicle,
-    VehicleManager,
     ClimateRequestOptions,
     WindowRequestOptions,
     ScheduleChargingClimateRequestOptions,
@@ -55,7 +54,7 @@ from .const import (
     CONF_ENABLE_GEOLOCATION_ENTITY,
     CONF_TOKEN,
 )
-from .device_id import apply_cn_hyundai_device_id_fix
+from .vehicle_manager import create_vehicle_manager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,7 +67,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         self.platforms: set[str] = set()
         self._action_lock = asyncio.Lock()
 
-        self.vehicle_manager = VehicleManager(
+        self.vehicle_manager = create_vehicle_manager(
             region=config_entry.data.get(CONF_REGION),
             brand=config_entry.data.get(CONF_BRAND),
             username=config_entry.data.get(CONF_USERNAME),
@@ -84,11 +83,6 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             token=Token.from_dict(config_entry.data.get(CONF_TOKEN, None))
             if config_entry.data.get(CONF_TOKEN, None)
             else None,
-        )
-        apply_cn_hyundai_device_id_fix(
-            self.vehicle_manager,
-            config_entry.data.get(CONF_REGION),
-            config_entry.data.get(CONF_BRAND),
         )
         self.scan_interval: int = (
             config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL) * 60
