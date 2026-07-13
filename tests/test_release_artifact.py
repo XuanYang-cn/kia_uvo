@@ -11,8 +11,8 @@ from zipfile import ZipFile
 from awesomeversion import AwesomeVersion
 
 
-EXPECTED_VERSION = "3.6.1-cn.2"
-PREVIOUS_VERSION = "3.6.1-cn.1"
+EXPECTED_VERSION = "3.6.1-cn.3"
+PREVIOUS_VERSION = "3.6.1-cn.2"
 EXPECTED_REQUIREMENT = "hyundai_kia_connect_api==4.23.1"
 
 
