@@ -45,6 +45,7 @@ class VehicleActionStage(StrEnum):
     VEHICLE_CONFIRMED = "vehicle_confirmed"
     SYNCING = "syncing"
     SYNCED = "synced"
+    UNSYNCHRONIZED = "unsynchronized"
     REJECTED = "rejected"
     TIMEOUT = "timeout"
     FAILED = "failed"
@@ -61,6 +62,9 @@ _STAGE_MESSAGES = {
     VehicleActionStage.VEHICLE_CONFIRMED: "Vehicle confirmed the operation.",
     VehicleActionStage.SYNCING: "Synchronizing the observed vehicle state.",
     VehicleActionStage.SYNCED: "Vehicle state is synchronized.",
+    VehicleActionStage.UNSYNCHRONIZED: (
+        "Vehicle confirmed the operation, but the observed state has not synchronized."
+    ),
     VehicleActionStage.REJECTED: "Vehicle rejected the operation.",
     VehicleActionStage.TIMEOUT: "Vehicle confirmation timed out.",
     VehicleActionStage.FAILED: "Vehicle operation could not be sent.",

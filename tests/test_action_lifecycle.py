@@ -27,7 +27,7 @@ from hyundai_kia_connect_api import Token, Vehicle
 from hyundai_kia_connect_api.const import ORDER_STATUS
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.kia_uvo.action import VehicleActionOperation
+from custom_components.kia_uvo.action import VehicleActionOperation, VehicleActionStage
 from custom_components.kia_uvo.const import CONF_BRAND, CONF_TOKEN, DOMAIN
 
 
@@ -209,6 +209,21 @@ def test_public_operation_values_are_explicit_and_stable() -> None:
         "stop_valet_mode",
         "unlock",
         "vent_all_windows",
+    }
+
+    assert {stage.value for stage in VehicleActionStage} == {
+        "accepted",
+        "failed",
+        "idle",
+        "interrupted",
+        "rejected",
+        "sending",
+        "synced",
+        "syncing",
+        "timeout",
+        "unsynchronized",
+        "vehicle_confirmed",
+        "waiting_for_vehicle",
     }
 
 
@@ -544,7 +559,7 @@ async def test_confirmed_lock_remains_honestly_unsynchronized_when_state_lags(
 
     state = hass.states.get(lifecycle_entity_id)
     assert state is not None
-    assert state.state == "vehicle_confirmed"
+    assert state.state == "unsynchronized"
     assert state.attributes["message"] == (
         "Vehicle confirmed the operation, but the observed state has not synchronized."
     )
@@ -581,7 +596,7 @@ async def test_unknown_lock_state_never_counts_as_successfully_unlocked(
 
     state = hass.states.get(lifecycle_entity_id)
     assert state is not None
-    assert state.state == "vehicle_confirmed"
+    assert state.state == "unsynchronized"
     assert state.attributes["operation"] == "unlock"
     assert state.attributes["target"] == "unlocked"
     assert state.attributes["message"] == (
