@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > This is a personal audited fork based on upstream `v3.6.0`. Its
-> `v3.6.0-cn.1` release keeps the official API dependency at `4.23.1` and adds
+> `v3.6.1-cn.1` release keeps the official API dependency at `4.23.1` and adds
 > only the China Hyundai device-registration compatibility fix. See
 > [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
 > and rollback. Do not install this fork and the upstream HACS repository at the

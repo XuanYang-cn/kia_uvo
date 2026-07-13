@@ -37,7 +37,12 @@ def build_release(output: Path) -> str:
             archive.writestr(info, path.read_bytes(), compresslevel=9)
 
     temporary_output.replace(output)
-    return sha256(output.read_bytes()).hexdigest()
+    digest = sha256(output.read_bytes()).hexdigest()
+    output.with_suffix(output.suffix + ".sha256").write_text(
+        f"{digest}  {output.name}\n",
+        encoding="utf-8",
+    )
+    return digest
 
 
 def main() -> int:

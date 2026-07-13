@@ -4,3 +4,4 @@
 **@eaDir
 dist/
 node_modules/
+.venv/

@@ -8,9 +8,9 @@ installed Home Assistant integration in place.
 - Upstream repository: `Hyundai-Kia-Connect/kia_uvo`
 - Audited upstream tag: `v3.6.0`
 - Audited upstream commit: `95ff5bc8bd0faf930349732a7aa8bcbf3193b7ed`
-- Fork release branch: `release/v3.6.0-cn.1`
-- Fork release tag: `v3.6.0-cn.1`
-- Manifest version: `3.6.0-cn.1`
+- Fork release branch: `release/v3.6.1-cn.1`
+- Fork release tag: `v3.6.1-cn.1`
+- Manifest version: `3.6.1-cn.1`
 - API dependency: official `hyundai_kia_connect_api==4.23.1`
 - HACS release asset: `kia_uvo.zip`
 
@@ -22,9 +22,24 @@ The China Hyundai workaround is intentionally separated from release metadata:
 2. `9988faeca536b8f90800602cc611318cfd27ec24` — coordinator registration
    for existing entries and later full logins.
 
-Both commits are small enough to audit and cherry-pick. They retain the
-`kia_uvo` directory, domain, config entry data, unique IDs, devices, and entity
-identity.
+Those two fix commits are small enough to audit and cherry-pick. Two follow-up
+commits complete the reusable seam and its integration-level coverage:
+
+3. `6faca20ede6672fbca434db8104a68f8eee831f0` — exercise the complete Home
+   Assistant setup seam without mocking integration internals.
+4. `fba820726d11e4cdd2e0fe0a47980d4f92535233` — centralize manager creation,
+   contain the typed API adapter, and verify stable device/entity registry IDs.
+
+Together they retain the `kia_uvo` directory, domain, config entry data, unique
+IDs, devices, and entity identity. The local patch-level version `3.6.1-cn.1`
+sorts above the upstream `3.6.0` baseline while still identifying its China
+fork lineage.
+
+The pinned API does not expose a public device-registration hook. The fork
+therefore confines the private `_get_device_id` replacement and all required
+API fields to `ChinaHyundaiDeviceRegistration`, while every integration path
+constructs managers through `create_vehicle_manager`. Any API upgrade must
+review this adapter before the local commits are transplanted.
 
 ## Build and verify
 
@@ -39,7 +54,7 @@ PYTHONPATH=. .venv/bin/python -m pytest -q -W error::RuntimeWarning
 .venv/bin/ruff format --check .
 .venv/bin/python scripts/build_release.py
 unzip -t dist/kia_uvo.zip
-shasum -a 256 dist/kia_uvo.zip
+(cd dist && shasum -a 256 -c kia_uvo.zip.sha256)
 ```
 
 The build is deterministic: two builds from the same checkout must have the
@@ -63,7 +78,9 @@ git switch --detach <audited-upstream-tag>
 git switch -c release/<upstream-version>-cn.<release-number>
 git cherry-pick \
   cd60ce40f79af697a9f216da523821d7fb127e0e \
-  9988faeca536b8f90800602cc611318cfd27ec24
+  9988faeca536b8f90800602cc611318cfd27ec24 \
+  6faca20ede6672fbca434db8104a68f8eee831f0 \
+  fba820726d11e4cdd2e0fe0a47980d4f92535233
 ```
 
 Then review conflicts against the target API implementation, keep the official
@@ -78,29 +95,32 @@ repository. In particular, this baseline does not include KiaUvo v3.7.0, API
 
 ## Publish
 
-Push the release branch, create the immutable tag at the reviewed commit, and
-attach the deterministic asset:
+Push the release branch and create the immutable tag at the reviewed commit.
+The tag-triggered release workflow reruns verification and creates the GitHub
+release with `kia_uvo.zip` and its SHA-256 file:
 
 ```bash
-git push --set-upstream origin release/v3.6.0-cn.1
-git tag -a v3.6.0-cn.1 -m "KiaUvo v3.6.0 China baseline 1"
-git push origin v3.6.0-cn.1
-gh release create v3.6.0-cn.1 dist/kia_uvo.zip \
-  --title "v3.6.0-cn.1" \
-  --notes-file <reviewed-release-notes.md>
+git push --set-upstream origin release/v3.6.1-cn.1
+git tag -a v3.6.1-cn.1 -m "KiaUvo v3.6.0 China baseline 1"
+git push origin v3.6.1-cn.1
+gh release view v3.6.1-cn.1
 ```
+
+If the workflow fails after the tag is published, fix the workflow on a new
+release commit and create a new tag. Do not silently replace the tag or upload
+an asset built from a different commit.
 
 Record the branch head, tag target, release URL, asset URL, SHA-256 digest, and
 test output in the Home Assistant operations repository before migration.
 
 ## Roll back
 
-Keep `v3.6.0-cn.1` immutable as the current healthy China-patched baseline. To
+Keep `v3.6.1-cn.1` immutable as the current healthy China-patched baseline. To
 roll back a later fork release:
 
 1. Confirm a full Home Assistant backup and an external copy of the currently
    installed integration exist.
-2. In HACS, select `v3.6.0-cn.1` from this fork and redownload it. Do not add the
+2. In HACS, select `v3.6.1-cn.1` from this fork and redownload it. Do not add the
    official repository alongside the fork; only one repository may own the
    `kia_uvo` domain.
 3. Restart Home Assistant and run its configuration check.
