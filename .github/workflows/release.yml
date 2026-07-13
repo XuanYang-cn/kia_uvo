@@ -1,9 +1,12 @@
 name: Build audited release artifact
 on:
+  push:
+    tags:
+      - "v*-cn.*"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -11,26 +14,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: "3.14"
-
-      - name: Install pinned test environment
-        run: |
-          python -m pip install uv==0.11.16
-          uv pip install --system -r requirements_test.txt
-
       - name: Verify and build
+        uses: ./.github/actions/verify-release
+
+      - name: Verify release tag matches manifest
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
-          python -m pytest -q -W error::RuntimeWarning
-          ruff check .
-          ruff format --check .
-          python scripts/build_release.py
+          expected="v$(python -c 'import json; print(json.load(open("custom_components/kia_uvo/manifest.json"))["version"])')"
+          test "$GITHUB_REF_NAME" = "$expected"
 
       - name: Upload audited artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kia_uvo
-          path: dist/kia_uvo.zip
+          path: dist/kia_uvo.zip*
           if-no-files-found: error
+
+      - name: Create HACS release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/kia_uvo.zip \
+            dist/kia_uvo.zip.sha256 \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Audited personal fork based on upstream v3.6.0. Preserves the China Hyundai device-registration fix and pins the official hyundai_kia_connect_api at 4.23.1."
