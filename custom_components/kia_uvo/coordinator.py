@@ -468,16 +468,34 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             vehicle_id, status.transition(stage, completed=True)
         )
 
-    def normalize_climate_temperature(self, temperature: float) -> float:
+    def climate_temperature_range(self, vehicle_id: str) -> tuple[float, ...]:
+        """Return the manufacturer-supported native targets for one vehicle."""
+        api = self.vehicle_manager.api
+        api_temperature_range = getattr(api, "temperature_range", None)
+        if api_temperature_range:
+            return tuple(float(value) for value in api_temperature_range)
+        newer_range = getattr(api, "temperature_range_c_new", None)
+        older_range = getattr(api, "temperature_range_c_old", None)
+        if newer_range and older_range:
+            vehicle_year = getattr(
+                self.vehicle_manager.vehicles[vehicle_id], "year", None
+            )
+            model_year = getattr(api, "temperature_range_model_year", None)
+            selected = (
+                older_range
+                if isinstance(vehicle_year, int)
+                and isinstance(model_year, int)
+                and vehicle_year < model_year
+                else newer_range
+            )
+            return tuple(float(value) for value in selected)
+        return tuple(value * 0.5 for value in range(28, 60))
+
+    def normalize_climate_temperature(
+        self, vehicle_id: str, temperature: float
+    ) -> float:
         """Snap display-converted input to a value the vehicle API accepts."""
-        api_temperature_range = getattr(
-            self.vehicle_manager.api, "temperature_range", None
-        )
-        supported = tuple(
-            float(value)
-            for value in api_temperature_range
-            or (value * 0.5 for value in range(28, 60))
-        )
+        supported = self.climate_temperature_range(vehicle_id)
         requested = float(temperature)
         normalized = min(supported, key=lambda value: abs(value - requested))
         if abs(normalized - requested) > 0.1:
@@ -592,7 +610,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         request_options = replace(climate_options)
         if request_options.set_temp is not None:
             request_options.set_temp = self.normalize_climate_temperature(
-                request_options.set_temp
+                vehicle_id, request_options.set_temp
             )
         requested_temperature = request_options.set_temp
         requested_unit = self.vehicle_manager.vehicles[vehicle_id]._air_temperature_unit
@@ -629,7 +647,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         request_options = replace(climate_options)
         if request_options.set_temp is not None:
             request_options.set_temp = self.normalize_climate_temperature(
-                request_options.set_temp
+                vehicle_id, request_options.set_temp
             )
         temperature = request_options.set_temp
         requested_unit = self.vehicle_manager.vehicles[vehicle_id]._air_temperature_unit
