@@ -1,11 +1,11 @@
 import logging
-from typing import cast
+from dataclasses import dataclass
 from datetime import datetime
 
 
 from homeassistant.const import ATTR_DEVICE_ID
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import ServiceCall, callback, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from .coordinator import HyundaiKiaConnectDataUpdateCoordinator
 from homeassistant.helpers import device_registry
 from hyundai_kia_connect_api import (
@@ -63,24 +63,29 @@ SUPPORTED_SERVICES = (
 _LOGGER = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class VehicleServiceTarget:
+    """One validated, loaded Kia Uvo vehicle service target."""
+
+    coordinator: HyundaiKiaConnectDataUpdateCoordinator
+    vehicle_id: str
+
+
 @callback
 def async_setup_services(hass: HomeAssistant) -> bool:
     """Set up services for Hyundai Kia Connect"""
 
     async def async_handle_force_update(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_force_refresh_vehicle(vehicle_id)
+        target = _resolve_vehicle_target(hass, call, require_explicit=True)
+        await target.coordinator.async_force_refresh_vehicle(target.vehicle_id)
 
     async def async_handle_update(call):
         _LOGGER.debug(f"Call:{call.data}")
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_check_cloud_cache_vehicle(vehicle_id)
+        target = _resolve_vehicle_target(hass, call, require_explicit=True)
+        await target.coordinator.async_check_cloud_cache_vehicle(target.vehicle_id)
 
     async def async_handle_start_climate(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
+        target = _resolve_vehicle_target(hass, call)
         duration = call.data.get("duration")
         set_temp = call.data.get("temperature")
         climate = call.data.get("climate")
@@ -118,59 +123,54 @@ def async_setup_services(hass: HomeAssistant) -> bool:
             rear_right_seat=rear_right_seat,
             steering_wheel=steering_wheel,
         )
-        await coordinator.async_start_climate(vehicle_id, climate_request_options)
+        await target.coordinator.async_start_climate(
+            target.vehicle_id, climate_request_options
+        )
 
     async def async_handle_stop_climate(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_stop_climate(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_stop_climate(target.vehicle_id)
 
     async def async_handle_lock(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_lock_vehicle(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_lock_vehicle(target.vehicle_id)
 
     async def async_handle_unlock(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_unlock_vehicle(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_unlock_vehicle(target.vehicle_id)
 
     async def async_handle_open_charge_port(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_open_charge_port(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_open_charge_port(target.vehicle_id)
 
     async def async_handle_close_charge_port(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_close_charge_port(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_close_charge_port(target.vehicle_id)
 
     async def async_handle_start_charge(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_start_charge(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_start_charge(target.vehicle_id)
 
     async def async_handle_stop_charge(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_stop_charge(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_stop_charge(target.vehicle_id)
 
     async def async_handle_set_charge_limit(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
+        target = _resolve_vehicle_target(hass, call)
         ac = call.data.get("ac_limit")
         dc = call.data.get("dc_limit")
 
         if ac is not None and dc is not None:
-            await coordinator.async_set_charge_limits(vehicle_id, int(ac), int(dc))
+            await target.coordinator.async_set_charge_limits(
+                target.vehicle_id, int(ac), int(dc)
+            )
         else:
             _LOGGER.error(
                 f"{DOMAIN} - Enable to set charge limits.  Both AC and DC value required, but not provided."
             )
 
     async def async_handle_set_windows(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
+        target = _resolve_vehicle_target(hass, call)
         window_options = WindowRequestOptions(
             front_left=call.data.get("flwindow"),
             front_right=call.data.get("frwindow"),
@@ -184,25 +184,27 @@ def async_setup_services(hass: HomeAssistant) -> bool:
             and window_options.back_left is not None
             and window_options.back_right is not None
         ):
-            await coordinator.async_set_windows(vehicle_id, window_options)
+            await target.coordinator.async_set_windows(
+                target.vehicle_id, window_options
+            )
         else:
             _LOGGER.error(f"{DOMAIN} -  All windows value required, but not provided.")
 
     async def async_handle_set_charging_current(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
+        target = _resolve_vehicle_target(hass, call)
         current_level = call.data.get("level")
 
         if current_level is not None:
-            await coordinator.async_set_charging_current(vehicle_id, int(current_level))
+            await target.coordinator.async_set_charging_current(
+                target.vehicle_id, int(current_level)
+            )
         else:
             _LOGGER.error(
                 f"{DOMAIN} - Enable to set charging current.  Level required, but not provided."
             )
 
     async def async_handle_schedule_charging_and_climate(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
+        target = _resolve_vehicle_target(hass, call)
         first_departure_enabled = call.data.get("first_departure_enabled")
         first_departure_days = call.data.get("first_departure_days")
         first_departure_time = call.data.get("first_departure_time")
@@ -269,33 +271,28 @@ def async_setup_services(hass: HomeAssistant) -> bool:
             temperature_unit=temperature_unit,
             defrost=defrost,
         )
-        await coordinator.async_schedule_charging_and_climate(
-            vehicle_id, schedule_options
+        await target.coordinator.async_schedule_charging_and_climate(
+            target.vehicle_id, schedule_options
         )
 
     async def async_handle_start_hazard_lights(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_start_hazard_lights(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_start_hazard_lights(target.vehicle_id)
 
     async def async_handle_start_hazard_lights_and_horn(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_start_hazard_lights_and_horn(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_start_hazard_lights_and_horn(target.vehicle_id)
 
     async def async_handle_start_valet_mode(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_start_valet_mode(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_start_valet_mode(target.vehicle_id)
 
     async def async_handle_stop_valet_mode(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
-        await coordinator.async_stop_valet_mode(vehicle_id)
+        target = _resolve_vehicle_target(hass, call)
+        await target.coordinator.async_stop_valet_mode(target.vehicle_id)
 
     async def async_handle_set_navigation(call):
-        coordinator = _get_coordinator_from_device(hass, call)
-        vehicle_id = _get_vehicle_id_from_device(hass, call)
+        target = _resolve_vehicle_target(hass, call)
         latitude = call.data["latitude"]
         longitude = call.data["longitude"]
         name = call.data["name"]
@@ -310,7 +307,7 @@ def async_setup_services(hass: HomeAssistant) -> bool:
             zip=zip_code,
             place_id=place_id,
         )
-        await coordinator.async_set_navigation(vehicle_id, [poi])
+        await target.coordinator.async_set_navigation(target.vehicle_id, [poi])
 
     services = {
         SERVICE_FORCE_UPDATE: async_handle_force_update,
@@ -345,45 +342,65 @@ def async_unload_services(hass) -> None:
         hass.services.async_remove(DOMAIN, service)
 
 
-def _get_vehicle_id_from_device(hass: HomeAssistant, call: ServiceCall) -> str:
-    coordinators = list(hass.data[DOMAIN].keys())
-    if len(coordinators) == 1:
-        coordinator = hass.data[DOMAIN][coordinators[0]]
-        vehicles = coordinator.vehicle_manager.vehicles
-        if len(vehicles) == 1:
-            return list(vehicles.keys())[0]
-
-    device_entry = device_registry.async_get(hass).async_get(call.data[ATTR_DEVICE_ID])
-    for entry in device_entry.identifiers:
-        if entry[0] == DOMAIN:
-            vehicle_id = entry[1]
-    return vehicle_id
-
-
-def _get_coordinator_from_device(
-    hass: HomeAssistant, call: ServiceCall
-) -> HyundaiKiaConnectDataUpdateCoordinator:
-    coordinators = list(hass.data[DOMAIN].keys())
-    if len(coordinators) == 1:
-        return hass.data[DOMAIN][coordinators[0]]
-    else:
-        device_entry = device_registry.async_get(hass).async_get(
-            call.data[ATTR_DEVICE_ID]
+def _resolve_vehicle_target(
+    hass: HomeAssistant,
+    call: ServiceCall,
+    *,
+    require_explicit: bool = False,
+) -> VehicleServiceTarget:
+    """Resolve one Kia Uvo vehicle target, with optional legacy inference."""
+    device_id = call.data.get(ATTR_DEVICE_ID)
+    if not isinstance(device_id, str) or not device_id:
+        if require_explicit:
+            raise HomeAssistantError("Kia Uvo vehicle device target is required")
+        implicit_targets = [
+            VehicleServiceTarget(coordinator, vehicle_id)
+            for coordinator in hass.data.get(DOMAIN, {}).values()
+            if isinstance(coordinator, HyundaiKiaConnectDataUpdateCoordinator)
+            for vehicle_id in coordinator.vehicle_manager.vehicles
+        ]
+        if len(implicit_targets) == 1:
+            return implicit_targets[0]
+        raise HomeAssistantError(
+            "Kia Uvo vehicle device target is required when multiple vehicles are loaded"
         )
-        config_entry_ids = device_entry.config_entries
-        config_entry_id = next(
-            (
-                config_entry_id
-                for config_entry_id in config_entry_ids
-                if cast(
-                    ConfigEntry,
-                    hass.config_entries.async_get_entry(config_entry_id),
-                ).domain
-                == DOMAIN
-            ),
-            None,
+
+    device_entry = device_registry.async_get(hass).async_get(device_id)
+    if device_entry is None:
+        raise HomeAssistantError("Target device was not found")
+
+    vehicle_ids = {
+        identifier[1]
+        for identifier in device_entry.identifiers
+        if identifier[0] == DOMAIN and isinstance(identifier[1], str)
+    }
+    if not vehicle_ids:
+        raise HomeAssistantError("Target device is not a Kia Uvo vehicle")
+    if len(vehicle_ids) != 1:
+        raise HomeAssistantError(
+            "Target device has ambiguous Kia Uvo vehicle identifiers"
         )
-        config_entry_unique_id = hass.config_entries.async_get_entry(
-            config_entry_id
-        ).unique_id
-        return hass.data[DOMAIN][config_entry_unique_id]
+    vehicle_id = next(iter(vehicle_ids))
+
+    targets: list[VehicleServiceTarget] = []
+    loaded_coordinators = hass.data.get(DOMAIN, {})
+    for config_entry_id in device_entry.config_entries:
+        config_entry = hass.config_entries.async_get_entry(config_entry_id)
+        if (
+            config_entry is None
+            or config_entry.domain != DOMAIN
+            or not isinstance(config_entry.unique_id, str)
+        ):
+            continue
+        coordinator = loaded_coordinators.get(config_entry.unique_id)
+        if (
+            isinstance(coordinator, HyundaiKiaConnectDataUpdateCoordinator)
+            and vehicle_id in coordinator.vehicle_manager.vehicles
+        ):
+            targets.append(VehicleServiceTarget(coordinator, vehicle_id))
+
+    if len(targets) != 1:
+        raise HomeAssistantError(
+            "Target Kia Uvo vehicle is not uniquely associated with a loaded entry"
+        )
+    return targets[0]

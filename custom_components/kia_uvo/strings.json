@@ -86,6 +86,28 @@
       }
     }
   },
+  "services": {
+    "force_update": {
+      "name": "Wake Vehicle and Force Refresh",
+      "description": "Wake only the selected vehicle and request newer data. This may consume the 12V battery, trigger manufacturer account limits, and does not guarantee newer or real-time data.",
+      "fields": {
+        "device_id": {
+          "name": "Vehicle",
+          "description": "Required target Kia Uvo vehicle"
+        }
+      }
+    },
+    "update": {
+      "name": "Check Cloud Cache",
+      "description": "Re-check cached cloud data for only the selected vehicle without waking it. Cloud-check time remains separate from vehicle-data time.",
+      "fields": {
+        "device_id": {
+          "name": "Vehicle",
+          "description": "Required target Kia Uvo vehicle"
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "air_temperature": {

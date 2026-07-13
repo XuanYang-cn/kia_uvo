@@ -55,6 +55,28 @@
       }
     }
   },
+  "services": {
+    "force_update": {
+      "name": "唤醒车辆并强制刷新",
+      "description": "仅唤醒所选车辆并请求更新数据。此操作可能消耗 12V 电瓶、触发厂商账号限制，且不保证获得更新或实时数据。",
+      "fields": {
+        "device_id": {
+          "name": "车辆",
+          "description": "必须明确选择的 KiaUvo 车辆"
+        }
+      }
+    },
+    "update": {
+      "name": "重新检查云端缓存",
+      "description": "仅重新检查所选车辆的云端缓存，不唤醒车辆。云端检查时间与车辆数据时间保持分离。",
+      "fields": {
+        "device_id": {
+          "name": "车辆",
+          "description": "必须明确选择的 KiaUvo 车辆"
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "total_driving_range": {
