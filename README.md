@@ -2,8 +2,10 @@
 
 > [!IMPORTANT]
 > This is a personal audited fork based on upstream `v3.6.0`. Its
-> `v3.6.1-cn.1` release keeps the official API dependency at `4.23.1` and adds
-> only the China Hyundai device-registration compatibility fix. See
+> next audited release is `v3.6.1-cn.2`; it keeps the official API dependency at
+> `4.23.1`, preserves the China Hyundai device-registration compatibility fix,
+> and adds a truthful per-vehicle action lifecycle with an explicit
+> `unsynchronized` terminal state. See
 > [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
 > and rollback. Do not install this fork and the upstream HACS repository at the
 > same time because both own the `kia_uvo` domain.
@@ -63,6 +65,7 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 - EV Charging Power, EV Charging Current
 - Geocoded Location (optional, disabled by default)
 - Location Last Updated
+- Vehicle Action Status (read-only lifecycle for the latest command per vehicle)
 
 ### EV Diagnostics (CCS2 vehicles)
 
