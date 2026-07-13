@@ -2,13 +2,12 @@
 
 > [!IMPORTANT]
 > This is a personal audited fork based on upstream `v3.6.0`. Its
-> next audited release is `v3.6.1-cn.4`; it keeps the official API dependency at
+> next audited release is `v3.6.1-cn.5`; it keeps the official API dependency at
 > `4.23.1`, preserves the China Hyundai device-registration compatibility fix,
-> and adds truthful per-vehicle lock, climate, and window action lifecycles.
-> China climate keeps native Celsius semantics; China window control keeps its
-> native headers while accepting the inherited window call shape. Window close
-> synchronizes only from exact closed telemetry; open and vent cannot claim an
-> exact opening because current telemetry is boolean. See
+> and adds truthful per-vehicle lock, climate, window, cache-check, and manual
+> force-refresh lifecycles. Scheduled polling remains cached-only. A force
+> refresh claims newer vehicle data only when its timestamp advances, and the
+> unverified pinned China CCS2 force path fails closed. See
 > [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
 > and rollback. Do not install this fork and the upstream HACS repository at the
 > same time because both own the `kia_uvo` domain.
@@ -46,9 +45,9 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 - Genesis Support hasn't been tested and has just been added for Canada only. Feedback would be appreciated!
 - Multiple cars and accounts are supported. To add additional accounts just go through setup a second time.
 - Reconfigure flow is available from the integration options (change credentials or set PIN).
-- Cached update - fetches cached information from servers every 30 minutes. **Configurable**
-- Force update - asks your car for the latest data every 4 hours. **Configurable**
-- Force update is disabled between 10PM and 6AM by default. **Configurable**
+- Cached update - checks the manufacturer's cached information every 30 minutes. **Configurable**
+- Manual force refresh becomes eligible only after the configured vehicle-data age threshold; the default is 1440 minutes and is not a daily schedule. **Configurable**
+- Manual force refresh is blocked during the configured quiet hours. **Configurable**
 - By default, distance unit is based on HA metric/imperial preference, you need to configure each entity if you would like other units.
 
 ## Supported entities
@@ -68,7 +67,7 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 - EV Charging Power, EV Charging Current
 - Geocoded Location (optional, disabled by default)
 - Location Last Updated
-- Vehicle Action Status (read-only lifecycle for the latest command per vehicle)
+- Vehicle Action Status (read-only lifecycle for the latest command or refresh operation per vehicle)
 
 ### EV Diagnostics (CCS2 vehicles)
 
@@ -123,7 +122,8 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 
 ### Buttons
 
-- Force Refresh
+- Check Cloud Cache (safe cached re-check; does not wake the vehicle)
+- Force Refresh (manual vehicle wake-up; eligibility and support are exposed as attributes)
 - Whole-window Close/Vent/Open (where supported; China transport is mock-tested,
   not live-vehicle verified)
 - Open/Close Charge Port, Start/Stop Hazard Lights, Start/Stop Valet Mode _(WIP — pending merge)_
@@ -136,8 +136,8 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 
 These can be accessed via Developer Tools > Actions, or called from automations.
 
-- `update`: get latest **cached** vehicle data
-- `force_update`: ask the vehicle for its latest data — do not overuse!
+- `update`: re-check one selected vehicle's **cached** cloud data
+- `force_update`: manually ask one selected vehicle for newer data through the same guarded lifecycle as the force-refresh button
 - `start_climate` / `stop_climate`: start/stop climate control (starts ICE engine in some regions)
 - `start_charge` / `stop_charge`: control EV charging
 - `set_charge_limits`: set AC/DC charge capacity limits
@@ -153,27 +153,31 @@ These can be accessed via Developer Tools > Actions, or called from automations.
 
 ### Service availability by region
 
-| Service                       | EU  | EU(>2023), NZ, AU | CA  | USA Kia | USA Hyundai | USA Genesis | China | India | Brazil |
-| ----------------------------- | --- | ----------------- | --- | ------- | ----------- | ----------- | ----- | ----- | ------ |
-| Update                        | ✔   | ✔                 | ✔   | ✔       | ✔           | ✔           | ✔     | ✔     | ✔      |
-| Force Update                  | ✔   | not tested        | ✔   | ✔       |             |             | ✔     | ✔     | ✔      |
-| Lock / Unlock                 | ✔   | ✔                 | ✔   | ✔       | ✔           | ✔           | ✔     | ✔     | ✖      |
-| Start / Stop Climate          | ✔   | ✔                 | ✔   | ✔       | ✔           |             | ✔     | ✔     | ✖      |
-| Start / Stop Charge           | ✔   | ✔                 | ✔   | ✔       | ✔           |             |       |       | ✖      |
-| Set Charge Limits             | ✔   | ✔                 | ✔   | ✔       | ✔           |             |       |       | ✖      |
-| Set Charging Current          | ✔   | ✔                 | ✔   | ✔       | ✔           |             |       |       | ✖      |
-| Open / Close Charge Port      | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
+| Service                       | EU  | EU(>2023), NZ, AU | CA  | USA Kia | USA Hyundai | USA Genesis | China        | India | Brazil |
+| ----------------------------- | --- | ----------------- | --- | ------- | ----------- | ----------- | ------------ | ----- | ------ |
+| Update                        | ✔   | ✔                 | ✔   | ✔       | ✔           | ✔           | ✔            | ✔     | ✔      |
+| Force Update                  | ✔   | not tested        | ✔   | ✔       |             |             | guarded²     | ✔     | ✔      |
+| Lock / Unlock                 | ✔   | ✔                 | ✔   | ✔       | ✔           | ✔           | ✔            | ✔     | ✖      |
+| Start / Stop Climate          | ✔   | ✔                 | ✔   | ✔       | ✔           |             | ✔            | ✔     | ✖      |
+| Start / Stop Charge           | ✔   | ✔                 | ✔   | ✔       | ✔           |             |              |       | ✖      |
+| Set Charge Limits             | ✔   | ✔                 | ✔   | ✔       | ✔           |             |              |       | ✖      |
+| Set Charging Current          | ✔   | ✔                 | ✔   | ✔       | ✔           |             |              |       | ✖      |
+| Open / Close Charge Port      | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖            |       | ✖      |
 | Set Windows                   | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | mock-tested¹ |       | ✖      |
-| Start / Stop Hazard Lights    | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
-| Start / Stop Hazard + Horn    | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     | ✔     | ✖      |
-| Schedule Charging and Climate | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
-| Start / Stop Valet Mode       | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖     |       | ✖      |
-| Set Navigation _(WIP)_        |     | ✔                 |     |         |             |             |       |       |        |
+| Start / Stop Hazard Lights    | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖            |       | ✖      |
+| Start / Stop Hazard + Horn    | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖            | ✔     | ✖      |
+| Schedule Charging and Climate | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖            |       | ✖      |
+| Start / Stop Valet Mode       | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖            |       | ✖      |
+| Set Navigation _(WIP)_        |     | ✔                 |     |         |             |             |              |       |        |
 
 ¹ The cn.4 fork fixes the pinned client's China header-call mismatch and tests
 the exact request offline. No China vehicle command has been used to verify the
 backend's partial-window `null` behavior. Current China state is boolean, so a
 reported non-closed window cannot distinguish vent from fully open.
+
+² The cn.5 fork fails closed for China CCS2 vehicles because the pinned API's
+trigger, poll, freshness-check, and apply sequence has not been verified. It
+does not implement the unreleased CCS2 adapter or call a vehicle during tests.
 
 ## Screenshots
 
