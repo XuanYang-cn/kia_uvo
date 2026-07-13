@@ -46,6 +46,7 @@ from .const import (
     DEFAULT_ENABLE_GEOLOCATION_ENTITY,
     DEFAULT_USE_EMAIL_WITH_GEOCODE_API,
 )
+from .device_id import apply_cn_hyundai_device_id_fix
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -227,6 +228,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 username=full_config[CONF_USERNAME],
                 password=full_config[CONF_PASSWORD],
                 pin=full_config[CONF_PIN],
+            )
+            apply_cn_hyundai_device_id_fix(
+                self._vehicle_manager,
+                full_config[CONF_REGION],
+                full_config[CONF_BRAND],
             )
             try:
                 result = await validate_input(
