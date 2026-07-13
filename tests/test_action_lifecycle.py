@@ -38,6 +38,7 @@ class _ProgrammableVehicleManager:
     instances: list[_ProgrammableVehicleManager] = []
     vehicle_ids_to_load = ("vehicle-123",)
     include_climate = False
+    climate_temperature_unit: str | None = "°C"
 
     def __init__(
         self,
@@ -71,7 +72,7 @@ class _ProgrammableVehicleManager:
             vehicle.is_locked = False
             if type(self).include_climate:
                 vehicle.air_control_is_on = False
-                vehicle.air_temperature = (22, "°C")
+                vehicle.air_temperature = (22, type(self).climate_temperature_unit)
                 vehicle.steering_wheel_heater_is_on = False
                 vehicle.back_window_heater_is_on = False
                 vehicle.defrost_is_on = False
@@ -92,7 +93,7 @@ class _ProgrammableVehicleManager:
         self.requested_climate_states: dict[str, bool] = {}
         self.requested_climate_temperatures: dict[str, float] = {}
         self.climate_calls: list[tuple[str, float | None]] = []
-        self.observed_climate_temperature_unit: str | None = "°C"
+        self.observed_climate_temperature_unit = type(self).climate_temperature_unit
         type(self).instances.append(self)
 
     def check_and_refresh_token(self) -> bool:
@@ -113,7 +114,11 @@ class _ProgrammableVehicleManager:
                 self.vehicles[vehicle_id].air_control_is_on = target
             for vehicle_id, target in self.requested_climate_temperatures.items():
                 unit = self.observed_climate_temperature_unit
-                observed = target * (9 / 5) + 32 if unit == "°F" else target
+                observed = (
+                    target * (9 / 5) + 32
+                    if self.region != 4 and unit == "°F"
+                    else target
+                )
                 self.vehicles[vehicle_id].air_temperature = (observed, unit)
                 self.vehicles[vehicle_id]._air_temperature_unit = unit
 
@@ -169,7 +174,7 @@ class _ProgrammableVehicleManager:
         return result
 
 
-def _entry_data() -> dict:
+def _entry_data(*, region: int = 4) -> dict:
     token = Token(
         username="driver@example.test",
         password="not-a-real-password",
@@ -180,7 +185,7 @@ def _entry_data() -> dict:
         pin="1234",
     )
     return {
-        CONF_REGION: 4,
+        CONF_REGION: region,
         CONF_BRAND: 2,
         CONF_USERNAME: "driver@example.test",
         CONF_PASSWORD: "not-a-real-password",
@@ -194,16 +199,19 @@ async def _setup_entry(
     *,
     vehicle_ids: tuple[str, ...] = ("vehicle-123",),
     include_climate: bool = False,
+    region: int = 4,
+    climate_temperature_unit: str | None = "°C",
 ) -> MockConfigEntry:
     _ProgrammableVehicleManager.instances.clear()
     _ProgrammableVehicleManager.vehicle_ids_to_load = vehicle_ids
     _ProgrammableVehicleManager.include_climate = include_climate
+    _ProgrammableVehicleManager.climate_temperature_unit = climate_temperature_unit
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Hyundai China driver@example.test",
         unique_id="stable-existing-entry",
         version=2,
-        data=_entry_data(),
+        data=_entry_data(region=region),
     )
     entry.add_to_hass(hass)
     with patch(
@@ -998,12 +1006,19 @@ async def test_public_climate_entity_rejects_fake_modes_and_out_of_range_fahrenh
     assert manager.climate_calls == []
 
 
-async def test_public_climate_start_normalizes_fahrenheit_and_syncs_observed_target(
-    hass, enable_custom_integrations
+@pytest.mark.parametrize("raw_temperature_unit", ["°C", "°F", None])
+async def test_china_public_climate_start_uses_native_celsius_and_syncs(
+    hass,
+    enable_custom_integrations,
+    raw_temperature_unit: str | None,
 ) -> None:
-    """One public service call starts climate with an exact native Celsius target."""
+    """China starts with exact native Celsius despite unreliable unit metadata."""
     hass.config.units = US_CUSTOMARY_SYSTEM
-    await _setup_entry(hass, include_climate=True)
+    await _setup_entry(
+        hass,
+        include_climate=True,
+        climate_temperature_unit=raw_temperature_unit,
+    )
     manager = _ProgrammableVehicleManager.instances[-1]
     registry = er.async_get(hass)
     lifecycle_entity_id = registry.async_get_entity_id(
@@ -1014,6 +1029,12 @@ async def test_public_climate_start_normalizes_fahrenheit_and_syncs_observed_tar
     )
     assert lifecycle_entity_id is not None
     assert climate_entity_id is not None
+    climate_state = hass.states.get(climate_entity_id)
+    assert climate_state is not None
+    assert climate_state.attributes["min_temp"] == 57
+    assert climate_state.attributes["max_temp"] == 85
+    assert climate_state.attributes["current_temperature"] == 72
+    assert climate_state.attributes["temperature"] == 72
 
     with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
         await hass.services.async_call(
@@ -1032,10 +1053,60 @@ async def test_public_climate_start_normalizes_fahrenheit_and_syncs_observed_tar
     vehicle = manager.vehicles["vehicle-123"]
     assert vehicle.air_control_is_on is True
     assert vehicle.air_temperature == 23.0
+    assert vehicle._air_temperature_unit is raw_temperature_unit
     state = hass.states.get(lifecycle_entity_id)
     assert state is not None
     assert state.state == "synced"
     assert state.attributes["operation"] == "start_climate"
+    assert state.attributes["target"] == "on at 23 °C"
+
+
+@pytest.mark.parametrize("raw_temperature_unit", ["°F", None])
+async def test_china_climate_restart_uses_the_same_native_celsius_contract(
+    hass,
+    enable_custom_integrations,
+    raw_temperature_unit: str | None,
+) -> None:
+    """An active China climate restart sends and observes native Celsius values."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    await _setup_entry(
+        hass,
+        include_climate=True,
+        climate_temperature_unit=raw_temperature_unit,
+    )
+    manager = _ProgrammableVehicleManager.instances[-1]
+    manager.vehicles["vehicle-123"].air_control_is_on = True
+    registry = er.async_get(hass)
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
+    )
+    climate_entity_id = registry.async_get_entity_id(
+        "climate", DOMAIN, f"{DOMAIN}_vehicle-123_climate_control"
+    )
+    assert lifecycle_entity_id is not None
+    assert climate_entity_id is not None
+
+    with patch("custom_components.kia_uvo.coordinator.asyncio.sleep", AsyncMock()):
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {
+                ATTR_ENTITY_ID: climate_entity_id,
+                ATTR_TEMPERATURE: 73.4,
+            },
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+    assert manager.climate_calls == [("stop", None), ("start", 23.0)]
+    vehicle = manager.vehicles["vehicle-123"]
+    assert vehicle.air_control_is_on is True
+    assert vehicle.air_temperature == 23.0
+    assert vehicle._air_temperature_unit is raw_temperature_unit
+    state = hass.states.get(lifecycle_entity_id)
+    assert state is not None
+    assert state.state == "synced"
+    assert state.attributes["operation"] == "set_climate_temperature"
     assert state.attributes["target"] == "on at 23 °C"
 
 
@@ -1429,7 +1500,7 @@ async def test_climate_sync_converts_observed_units_and_fails_closed_when_unknow
     expected_stage: str,
 ) -> None:
     """Only a convertible observed target may complete a climate operation."""
-    await _setup_entry(hass, include_climate=True)
+    await _setup_entry(hass, include_climate=True, region=3)
     manager = _ProgrammableVehicleManager.instances[-1]
     manager.observed_climate_temperature_unit = observed_unit
     registry = er.async_get(hass)
@@ -1465,6 +1536,77 @@ async def test_climate_sync_converts_observed_units_and_fails_closed_when_unknow
     assert climate_state.state == (
         HVACMode.HEAT_COOL if observed_unit == "°F" else "unavailable"
     )
+
+
+@pytest.mark.parametrize(
+    ("raw_temperature_unit", "expected_state"),
+    [
+        ("°C", HVACMode.OFF),
+        ("°F", HVACMode.OFF),
+        ("mystery", "unavailable"),
+        (None, "unavailable"),
+    ],
+)
+async def test_non_china_climate_requires_a_recognized_native_temperature_unit(
+    hass,
+    enable_custom_integrations,
+    raw_temperature_unit: str | None,
+    expected_state: str,
+) -> None:
+    """Outside China, unknown manufacturer units make climate fail closed."""
+    await _setup_entry(
+        hass,
+        include_climate=True,
+        region=3,
+        climate_temperature_unit=raw_temperature_unit,
+    )
+    manager = _ProgrammableVehicleManager.instances[-1]
+    registry = er.async_get(hass)
+    climate_entity_id = registry.async_get_entity_id(
+        "climate", DOMAIN, f"{DOMAIN}_vehicle-123_climate_control"
+    )
+    assert climate_entity_id is not None
+    state = hass.states.get(climate_entity_id)
+    assert state is not None
+    assert state.state == expected_state
+    if expected_state == "unavailable":
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {
+                ATTR_ENTITY_ID: climate_entity_id,
+                ATTR_TEMPERATURE: 23,
+                "hvac_mode": HVACMode.HEAT_COOL,
+            },
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert manager.climate_calls == []
+
+
+async def test_climate_becomes_unavailable_when_control_state_is_unknown(
+    hass, enable_custom_integrations
+) -> None:
+    """An unknown control fact cannot be presented to the user as climate off."""
+    entry = await _setup_entry(hass, include_climate=True)
+    manager = _ProgrammableVehicleManager.instances[-1]
+    registry = er.async_get(hass)
+    climate_entity_id = registry.async_get_entity_id(
+        "climate", DOMAIN, f"{DOMAIN}_vehicle-123_climate_control"
+    )
+    assert climate_entity_id is not None
+    state = hass.states.get(climate_entity_id)
+    assert state is not None
+    assert state.state == HVACMode.OFF
+
+    manager.vehicles["vehicle-123"].air_control_is_on = None
+    coordinator = hass.data[DOMAIN][entry.unique_id]
+    coordinator.async_set_updated_data(coordinator.data)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(climate_entity_id)
+    assert state is not None
+    assert state.state == "unavailable"
 
 
 async def test_completed_operation_remains_visible_after_reload(

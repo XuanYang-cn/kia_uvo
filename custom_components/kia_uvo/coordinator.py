@@ -59,6 +59,8 @@ from .const import (
     CONF_USE_EMAIL_WITH_GEOCODE_API,
     CONF_ENABLE_GEOLOCATION_ENTITY,
     CONF_TOKEN,
+    REGIONS,
+    REGION_CHINA,
 )
 from .vehicle_manager import create_vehicle_manager
 from .action import (
@@ -491,6 +493,17 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             return tuple(float(value) for value in selected)
         return tuple(value * 0.5 for value in range(28, 60))
 
+    def climate_temperature_unit(self, vehicle_id: str) -> UnitOfTemperature | None:
+        """Return the trustworthy native unit for one vehicle's climate API."""
+        if REGIONS.get(self.vehicle_manager.region) == REGION_CHINA:
+            return UnitOfTemperature.CELSIUS
+        try:
+            return UnitOfTemperature(
+                self.vehicle_manager.vehicles[vehicle_id]._air_temperature_unit
+            )
+        except (TypeError, ValueError):
+            return None
+
     def normalize_climate_temperature(
         self, vehicle_id: str, temperature: float
     ) -> float:
@@ -515,7 +528,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             return True
         vehicle = self.vehicle_manager.vehicles[vehicle_id]
         observed_temperature = vehicle.air_temperature
-        observed_unit = vehicle._air_temperature_unit
+        observed_unit = self.climate_temperature_unit(vehicle_id)
         if (
             observed_temperature is None
             or observed_unit is None
@@ -613,7 +626,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                 vehicle_id, request_options.set_temp
             )
         requested_temperature = request_options.set_temp
-        requested_unit = self.vehicle_manager.vehicles[vehicle_id]._air_temperature_unit
+        requested_unit = self.climate_temperature_unit(vehicle_id)
         await self._async_send_action(
             vehicle_id,
             VehicleActionOperation.START_CLIMATE,
@@ -650,7 +663,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
                 vehicle_id, request_options.set_temp
             )
         temperature = request_options.set_temp
-        requested_unit = self.vehicle_manager.vehicles[vehicle_id]._air_temperature_unit
+        requested_unit = self.climate_temperature_unit(vehicle_id)
         target = self._climate_target("on", temperature, requested_unit)
         error_label = "set climate temperature"
         async with self._async_vehicle_action_gate(vehicle_id, error_label):
