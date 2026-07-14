@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from types import SimpleNamespace
@@ -23,7 +24,7 @@ from homeassistant.const import (
 )
 from homeassistant.components.climate.const import HVACMode
 from homeassistant.components.cover import ATTR_POSITION
-from homeassistant.core import callback
+from homeassistant.core import State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
@@ -113,13 +114,17 @@ class _ProgrammableVehicleManager:
         self.cached_all_calls = 0
         self.cached_vehicle_calls: list[str] = []
         self.cached_vehicle_error: Exception | None = None
+        self.cached_vehicle_errors: dict[str, Exception] = {}
+        self.cached_vehicle_blocks: dict[str, tuple[Event, Event]] = {}
         self.cached_vehicle_next_scanned_at: datetime | None = None
         self.cached_vehicle_updates_scan = True
         self.conditional_force_checks = 0
         self.force_vehicle_calls: list[str] = []
         self.force_block_started: Event | None = None
         self.force_block_release: Event | None = None
+        self.force_vehicle_blocks: dict[str, tuple[Event, Event]] = {}
         self.force_vehicle_error: Exception | None = None
+        self.force_vehicle_errors: dict[str, Exception] = {}
         self.force_vehicle_updates_timestamp = False
         self.force_vehicle_next_updated_at: datetime | None = None
         self.send_error: Exception | None = None
@@ -172,7 +177,11 @@ class _ProgrammableVehicleManager:
 
     def update_vehicle_with_cached_state(self, vehicle_id: str) -> None:
         self.cached_vehicle_calls.append(vehicle_id)
-        if self.refresh_block_started is not None:
+        if block := self.cached_vehicle_blocks.get(vehicle_id):
+            started, release = block
+            started.set()
+            release.wait(timeout=5)
+        elif self.refresh_block_started is not None:
             self.refresh_block_started.set()
             assert self.refresh_block_release is not None
             self.refresh_block_release.wait(timeout=5)
@@ -180,15 +189,23 @@ class _ProgrammableVehicleManager:
             self.vehicles[vehicle_id].last_scanned_at = (
                 self.cached_vehicle_next_scanned_at or datetime.now(timezone.utc)
             )
+        if error := self.cached_vehicle_errors.get(vehicle_id):
+            raise error
         if self.cached_vehicle_error is not None:
             raise self.cached_vehicle_error
 
     def force_refresh_vehicle_state(self, vehicle_id: str) -> None:
         self.force_vehicle_calls.append(vehicle_id)
-        if self.force_block_started is not None:
+        if block := self.force_vehicle_blocks.get(vehicle_id):
+            started, release = block
+            started.set()
+            release.wait(timeout=5)
+        elif self.force_block_started is not None:
             self.force_block_started.set()
             assert self.force_block_release is not None
             self.force_block_release.wait(timeout=5)
+        if error := self.force_vehicle_errors.get(vehicle_id):
+            raise error
         if self.force_vehicle_error is not None:
             raise self.force_vehicle_error
         if self.force_vehicle_updates_timestamp:
@@ -324,6 +341,65 @@ async def _setup_entry(
     return entry
 
 
+@dataclass(frozen=True)
+class _VehicleSurface:
+    """Required public device and entities for one test vehicle."""
+
+    cache_button_id: str
+    device_id: str
+    force_button_id: str
+    lifecycle_entity_id: str
+    scanned_entity_id: str | None
+    updated_entity_id: str | None
+
+
+def _vehicle_surface(hass, vehicle_id: str = "vehicle-123") -> _VehicleSurface:
+    """Resolve the stable public surface once instead of repeating registry walks."""
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, vehicle_id)})
+    registry = er.async_get(hass)
+    unique_id_prefix = f"{DOMAIN}_{vehicle_id}"
+    cache_button_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{unique_id_prefix}_check_cloud_cache"
+    )
+    force_button_id = registry.async_get_entity_id(
+        "button", DOMAIN, f"{unique_id_prefix}_force_refresh"
+    )
+    lifecycle_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{unique_id_prefix}_action_status"
+    )
+    scanned_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{unique_id_prefix}_last_scanned_at"
+    )
+    updated_entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{unique_id_prefix}_last_updated_at"
+    )
+    assert device is not None
+    assert cache_button_id is not None
+    assert force_button_id is not None
+    assert lifecycle_entity_id is not None
+    return _VehicleSurface(
+        cache_button_id=cache_button_id,
+        device_id=device.id,
+        force_button_id=force_button_id,
+        lifecycle_entity_id=lifecycle_entity_id,
+        scanned_entity_id=scanned_entity_id,
+        updated_entity_id=updated_entity_id,
+    )
+
+
+def _required_entity_id(entity_id: str | None) -> str:
+    """Narrow an entity that exists only when its source fact is present."""
+    assert entity_id is not None
+    return entity_id
+
+
+def _required_state(hass, entity_id: str) -> State:
+    """Return one required state with a useful test assertion on absence."""
+    state = hass.states.get(entity_id)
+    assert state is not None
+    return state
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -432,28 +508,12 @@ async def test_cache_check_button_completes_without_claiming_vehicle_sync(
     )
     manager = _ProgrammableVehicleManager.instances[-1]
     manager.cached_vehicle_next_scanned_at = next_scan
-    registry = er.async_get(hass)
-    cache_button_id = registry.async_get_entity_id(
-        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
-    )
-    lifecycle_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
-    scanned_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_scanned_at"
-    )
-    updated_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_updated_at"
-    )
-    assert cache_button_id is not None
-    assert lifecycle_entity_id is not None
-    assert scanned_entity_id is not None
-    assert updated_entity_id is not None
+    surface = _vehicle_surface(hass)
     observed_stages: list[str] = []
 
     @callback
     def capture_lifecycle(event) -> None:
-        if event.data["entity_id"] == lifecycle_entity_id:
+        if event.data["entity_id"] == surface.lifecycle_entity_id:
             observed_stages.append(event.data["new_state"].state)
 
     unsubscribe = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
@@ -462,14 +522,13 @@ async def test_cache_check_button_completes_without_claiming_vehicle_sync(
             await hass.services.async_call(
                 "button",
                 "press",
-                {ATTR_ENTITY_ID: cache_button_id},
+                {ATTR_ENTITY_ID: surface.cache_button_id},
                 blocking=True,
             )
     finally:
         unsubscribe()
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert observed_stages == ["sending", "completed"]
     assert state.state == "completed"
     assert state.attributes["operation"] == "check_cloud_cache"
@@ -477,8 +536,14 @@ async def test_cache_check_button_completes_without_claiming_vehicle_sync(
     assert state.attributes["message"] == (
         "Cloud cache check completed. This does not mean the vehicle reported new data."
     )
-    assert hass.states.get(scanned_entity_id).state == next_scan.isoformat()
-    assert hass.states.get(updated_entity_id).state == vehicle_data_at.isoformat()
+    assert (
+        _required_state(hass, _required_entity_id(surface.scanned_entity_id)).state
+        == next_scan.isoformat()
+    )
+    assert (
+        _required_state(hass, _required_entity_id(surface.updated_entity_id)).state
+        == vehicle_data_at.isoformat()
+    )
     assert manager.cached_vehicle_calls == ["vehicle-123"]
     assert manager.force_vehicle_calls == []
     assert manager.conditional_force_checks == 0
@@ -499,39 +564,28 @@ async def test_cache_check_failure_is_not_completed_when_attempt_time_advances(
     manager = _ProgrammableVehicleManager.instances[-1]
     manager.cached_vehicle_next_scanned_at = attempted_scan
     manager.cached_vehicle_error = RuntimeError("synthetic cache failure")
-    registry = er.async_get(hass)
-    cache_button_id = registry.async_get_entity_id(
-        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
-    )
-    lifecycle_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
-    scanned_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_scanned_at"
-    )
-    updated_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_last_updated_at"
-    )
-    assert cache_button_id is not None
-    assert lifecycle_entity_id is not None
-    assert scanned_entity_id is not None
-    assert updated_entity_id is not None
+    surface = _vehicle_surface(hass)
 
     with pytest.raises(HomeAssistantError, match="Failed to check cloud cache"):
         await hass.services.async_call(
             "button",
             "press",
-            {ATTR_ENTITY_ID: cache_button_id},
+            {ATTR_ENTITY_ID: surface.cache_button_id},
             blocking=True,
         )
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == "failed"
     assert state.attributes["operation"] == "check_cloud_cache"
     assert state.attributes["message"] == "Cloud cache check failed."
-    assert hass.states.get(scanned_entity_id).state == attempted_scan.isoformat()
-    assert hass.states.get(updated_entity_id).state == vehicle_data_at.isoformat()
+    assert (
+        _required_state(hass, _required_entity_id(surface.scanned_entity_id)).state
+        == attempted_scan.isoformat()
+    )
+    assert (
+        _required_state(hass, _required_entity_id(surface.updated_entity_id)).state
+        == vehicle_data_at.isoformat()
+    )
     assert manager.force_vehicle_calls == []
 
 
@@ -543,26 +597,17 @@ async def test_cache_check_requires_cloud_check_time_to_advance(
     await _setup_entry(hass, initial_last_scanned_at=initial_scan)
     manager = _ProgrammableVehicleManager.instances[-1]
     manager.cached_vehicle_updates_scan = False
-    registry = er.async_get(hass)
-    cache_button_id = registry.async_get_entity_id(
-        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
-    )
-    lifecycle_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
-    assert cache_button_id is not None
-    assert lifecycle_entity_id is not None
+    surface = _vehicle_surface(hass)
 
     with pytest.raises(HomeAssistantError, match="trustworthy cloud-check time"):
         await hass.services.async_call(
             "button",
             "press",
-            {ATTR_ENTITY_ID: cache_button_id},
+            {ATTR_ENTITY_ID: surface.cache_button_id},
             blocking=True,
         )
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == "failed"
     assert state.attributes["message"] == (
         "Cloud cache check returned without a trustworthy newer cloud-check time."
@@ -581,26 +626,17 @@ async def test_cache_check_rejects_a_cloud_check_time_from_the_future(
         await _setup_entry(hass, initial_last_scanned_at=initial_scan)
         manager = _ProgrammableVehicleManager.instances[-1]
         manager.cached_vehicle_next_scanned_at = future_scan
-        registry = er.async_get(hass)
-        cache_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert cache_button_id is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
 
         with pytest.raises(HomeAssistantError, match="trustworthy cloud-check time"):
             await hass.services.async_call(
                 "button",
                 "press",
-                {ATTR_ENTITY_ID: cache_button_id},
+                {ATTR_ENTITY_ID: surface.cache_button_id},
                 blocking=True,
             )
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == "failed"
     assert state.attributes["operation"] == "check_cloud_cache"
     assert state.attributes["message"] == (
@@ -623,32 +659,21 @@ async def test_update_service_checks_only_the_selected_vehicle(
     )
     manager = _ProgrammableVehicleManager.instances[-1]
     manager.cached_vehicle_next_scanned_at = next_scan
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "vehicle-456")})
-    registry = er.async_get(hass)
-    selected_lifecycle_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-456_action_status"
-    )
-    other_lifecycle_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
-    assert device is not None
-    assert selected_lifecycle_id is not None
-    assert other_lifecycle_id is not None
+    selected = _vehicle_surface(hass, "vehicle-456")
+    other = _vehicle_surface(hass, "vehicle-123")
 
     with patch("homeassistant.util.dt.now", return_value=observed_at):
         await hass.services.async_call(
             DOMAIN,
             "update",
-            {ATTR_DEVICE_ID: device.id},
+            {ATTR_DEVICE_ID: selected.device_id},
             blocking=True,
         )
 
     assert manager.cached_vehicle_calls == ["vehicle-456"]
     assert manager.force_vehicle_calls == []
-    selected_state = hass.states.get(selected_lifecycle_id)
-    other_state = hass.states.get(other_lifecycle_id)
-    assert selected_state is not None
-    assert other_state is not None
+    selected_state = _required_state(hass, selected.lifecycle_entity_id)
+    other_state = _required_state(hass, other.lifecycle_entity_id)
     assert selected_state.state == "completed"
     assert selected_state.attributes["operation"] == "check_cloud_cache"
     assert other_state.state == "idle"
@@ -681,25 +706,16 @@ async def test_refresh_services_route_one_selected_vehicle_on_single_vehicle_acc
         manager.cached_vehicle_next_scanned_at = next_scan
         manager.force_vehicle_updates_timestamp = True
         manager.force_vehicle_next_updated_at = refreshed_data_at
-        device = dr.async_get(hass).async_get_device(
-            identifiers={(DOMAIN, "vehicle-123")}
-        )
-        registry = er.async_get(hass)
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert device is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
 
         await hass.services.async_call(
             DOMAIN,
             service,
-            {ATTR_DEVICE_ID: device.id},
+            {ATTR_DEVICE_ID: surface.device_id},
             blocking=True,
         )
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == expected_stage
     if service == "update":
         assert manager.cached_vehicle_calls == ["vehicle-123"]
@@ -754,61 +770,120 @@ async def test_refresh_services_fail_closed_for_invalid_device_targets(
                 blocking=True,
             )
 
-    registry = er.async_get(hass)
-    lifecycle_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
-    assert lifecycle_entity_id is not None
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, _vehicle_surface(hass).lifecycle_entity_id)
     assert state.state == "idle"
     assert manager.cached_vehicle_calls == []
     assert manager.force_vehicle_calls == []
 
 
-async def test_cancelled_cache_check_is_interrupted_without_force(
-    hass, enable_custom_integrations
+@pytest.mark.parametrize(
+    ("refresh_kind", "service", "operation"),
+    [
+        ("cache", "update", "check_cloud_cache"),
+        ("force", "force_update", "force_refresh"),
+    ],
+)
+async def test_cancelled_refresh_keeps_vehicle_gate_until_worker_exits(
+    hass,
+    enable_custom_integrations,
+    refresh_kind: str,
+    service: str,
+    operation: str,
 ) -> None:
-    """Cancellation records interruption and never falls through to force."""
-    initial_scan = datetime(2026, 7, 14, 1, tzinfo=timezone.utc)
-    await _setup_entry(hass, initial_last_scanned_at=initial_scan)
-    manager = _ProgrammableVehicleManager.instances[-1]
-    blocked = Event()
-    release = Event()
-    manager.refresh_block_started = blocked
-    manager.refresh_block_release = release
-    registry = er.async_get(hass)
-    cache_button_id = registry.async_get_entity_id(
-        "button", DOMAIN, f"{DOMAIN}_vehicle-123_check_cloud_cache"
-    )
-    lifecycle_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
-    assert cache_button_id is not None
-    assert lifecycle_entity_id is not None
+    """Repeated cancellation cannot release a gate around a running worker."""
+    now = datetime(2026, 7, 14, 12, tzinfo=timezone.utc)
+    next_scan = now - timedelta(seconds=1)
+    with patch("homeassistant.util.dt.now", return_value=now):
+        await _setup_entry(
+            hass,
+            vehicle_ids=("vehicle-123", "vehicle-456"),
+            include_windows=True,
+            region=1,
+            initial_last_scanned_at=next_scan - timedelta(hours=1),
+            initial_last_updated_at=now - timedelta(days=2),
+        )
+        manager = _ProgrammableVehicleManager.instances[-1]
+        manager.cached_vehicle_next_scanned_at = next_scan
+        blocked = Event()
+        release = Event()
+        if refresh_kind == "cache":
+            manager.cached_vehicle_blocks["vehicle-123"] = (blocked, release)
+            manager.cached_vehicle_errors["vehicle-123"] = RuntimeError(
+                "synthetic cancelled cache failure"
+            )
+        else:
+            manager.force_vehicle_blocks["vehicle-123"] = (blocked, release)
+            manager.force_vehicle_errors["vehicle-123"] = RuntimeError(
+                "synthetic cancelled force failure"
+            )
 
-    task = hass.async_create_task(
-        hass.services.async_call(
-            "button",
-            "press",
-            {ATTR_ENTITY_ID: cache_button_id},
+        first = _vehicle_surface(hass, "vehicle-123")
+        second = _vehicle_surface(hass, "vehicle-456")
+
+        task = hass.async_create_task(
+            hass.services.async_call(
+                DOMAIN,
+                service,
+                {ATTR_DEVICE_ID: first.device_id},
+                blocking=True,
+            )
+        )
+        assert await hass.async_add_executor_job(blocked.wait, 5)
+        sending_state = _required_state(hass, first.lifecycle_entity_id)
+        assert sending_state.state == "sending"
+
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+
+        for overlap_service, data in (
+            ("update", {ATTR_DEVICE_ID: first.device_id}),
+            ("force_update", {ATTR_DEVICE_ID: first.device_id}),
+            ("lock", {ATTR_DEVICE_ID: first.device_id}),
+            (
+                "set_windows",
+                {
+                    ATTR_DEVICE_ID: first.device_id,
+                    "flwindow": WINDOW_STATE.CLOSED,
+                    "frwindow": WINDOW_STATE.CLOSED,
+                    "rlwindow": WINDOW_STATE.CLOSED,
+                    "rrwindow": WINDOW_STATE.CLOSED,
+                },
+            ),
+        ):
+            with pytest.raises(HomeAssistantError, match="Another vehicle action"):
+                await hass.services.async_call(
+                    DOMAIN, overlap_service, data, blocking=True
+                )
+
+        await hass.services.async_call(
+            DOMAIN,
+            "update",
+            {ATTR_DEVICE_ID: second.device_id},
             blocking=True,
         )
-    )
-    assert await hass.async_add_executor_job(blocked.wait, 5)
-    sending_state = hass.states.get(lifecycle_entity_id)
-    assert sending_state is not None
-    assert sending_state.state == "sending"
-    task.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+        assert not task.done()
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
-    assert state.state == "interrupted"
-    assert state.attributes["operation"] == "check_cloud_cache"
-    assert manager.force_vehicle_calls == []
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    first_state = _required_state(hass, first.lifecycle_entity_id)
+    second_state = _required_state(hass, second.lifecycle_entity_id)
+    assert first_state.state == "interrupted"
+    assert first_state.attributes["operation"] == operation
+    assert second_state.state == "completed"
+    assert manager.cached_vehicle_calls == (
+        ["vehicle-123", "vehicle-456"] if refresh_kind == "cache" else ["vehicle-456"]
+    )
+    assert manager.force_vehicle_calls == (
+        [] if refresh_kind == "cache" else ["vehicle-123"]
+    )
+    assert manager.send_calls == 0
+    assert manager.window_calls == []
 
 
 async def test_china_ccs2_force_refresh_is_fail_closed_before_network(
@@ -826,21 +901,12 @@ async def test_china_ccs2_force_refresh_is_fail_closed_before_network(
     manager.api = KiaUvoApiCN(region=4, brand=2, language="en")
     manager.vehicles["vehicle-123"].ccu_ccs2_protocol_support = None
     coordinator = hass.data[DOMAIN][entry.unique_id]
-    registry = er.async_get(hass)
-    force_button_id = registry.async_get_entity_id(
-        "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-    )
-    lifecycle_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
-    assert force_button_id is not None
-    assert lifecycle_entity_id is not None
+    surface = _vehicle_surface(hass)
 
     with patch("homeassistant.util.dt.now", return_value=now):
         coordinator.async_update_listeners()
         await hass.async_block_till_done()
-        force_state = hass.states.get(force_button_id)
-        assert force_state is not None
+        force_state = _required_state(hass, surface.force_button_id)
         assert {
             key: force_state.attributes.get(key)
             for key in (
@@ -868,12 +934,11 @@ async def test_china_ccs2_force_refresh_is_fail_closed_before_network(
             await hass.services.async_call(
                 "button",
                 "press",
-                {ATTR_ENTITY_ID: force_button_id},
+                {ATTR_ENTITY_ID: surface.force_button_id},
                 blocking=True,
             )
 
-    lifecycle = hass.states.get(lifecycle_entity_id)
-    assert lifecycle is not None
+    lifecycle = _required_state(hass, surface.lifecycle_entity_id)
     assert lifecycle.state == "idle"
     assert manager.force_vehicle_calls == []
 
@@ -935,13 +1000,7 @@ async def test_force_refresh_button_exposes_manual_eligibility(
             region=1,
             initial_last_updated_at=vehicle_data_at,
         )
-    registry = er.async_get(hass)
-    force_button_id = registry.async_get_entity_id(
-        "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-    )
-    assert force_button_id is not None
-    state = hass.states.get(force_button_id)
-    assert state is not None
+    state = _required_state(hass, _vehicle_surface(hass).force_button_id)
     assert state.attributes["supported"] is True
     assert state.attributes["eligible"] is eligible
     assert state.attributes["eligibility_reason"] == reason
@@ -968,17 +1027,8 @@ async def test_force_refresh_revalidates_eligibility_before_network(
             initial_last_updated_at=stale_data_at,
         )
         manager = _ProgrammableVehicleManager.instances[-1]
-        registry = er.async_get(hass)
-        force_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert force_button_id is not None
-        assert lifecycle_entity_id is not None
-        rendered = hass.states.get(force_button_id)
-        assert rendered is not None
+        surface = _vehicle_surface(hass)
+        rendered = _required_state(hass, surface.force_button_id)
         assert rendered.attributes["eligible"] is True
 
         manager.vehicles["vehicle-123"].last_updated_at = now
@@ -989,12 +1039,11 @@ async def test_force_refresh_revalidates_eligibility_before_network(
             await hass.services.async_call(
                 "button",
                 "press",
-                {ATTR_ENTITY_ID: force_button_id},
+                {ATTR_ENTITY_ID: surface.force_button_id},
                 blocking=True,
             )
 
-    lifecycle = hass.states.get(lifecycle_entity_id)
-    assert lifecycle is not None
+    lifecycle = _required_state(hass, surface.lifecycle_entity_id)
     assert lifecycle.state == "idle"
     assert manager.force_vehicle_calls == []
 
@@ -1015,20 +1064,12 @@ async def test_force_refresh_syncs_only_when_vehicle_data_time_advances(
         manager = _ProgrammableVehicleManager.instances[-1]
         manager.force_vehicle_updates_timestamp = True
         manager.force_vehicle_next_updated_at = refreshed_data_at
-        registry = er.async_get(hass)
-        force_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert force_button_id is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
         observed_stages: list[str] = []
 
         @callback
         def capture_lifecycle(event) -> None:
-            if event.data["entity_id"] == lifecycle_entity_id:
+            if event.data["entity_id"] == surface.lifecycle_entity_id:
                 observed_stages.append(event.data["new_state"].state)
 
         unsubscribe = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
@@ -1036,14 +1077,13 @@ async def test_force_refresh_syncs_only_when_vehicle_data_time_advances(
             await hass.services.async_call(
                 "button",
                 "press",
-                {ATTR_ENTITY_ID: force_button_id},
+                {ATTR_ENTITY_ID: surface.force_button_id},
                 blocking=True,
             )
         finally:
             unsubscribe()
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert observed_stages == ["sending", "syncing", "synced"]
     assert state.state == "synced"
     assert state.attributes["operation"] == "force_refresh"
@@ -1079,25 +1119,16 @@ async def test_force_refresh_never_claims_sync_without_newer_trustworthy_data_ti
         manager = _ProgrammableVehicleManager.instances[-1]
         manager.force_vehicle_updates_timestamp = True
         manager.force_vehicle_next_updated_at = observed_vehicle_data_at
-        registry = er.async_get(hass)
-        force_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert force_button_id is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
 
         await hass.services.async_call(
             "button",
             "press",
-            {ATTR_ENTITY_ID: force_button_id},
+            {ATTR_ENTITY_ID: surface.force_button_id},
             blocking=True,
         )
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == "unsynchronized"
     assert state.attributes["operation"] == "force_refresh"
     assert state.attributes["target"] is None
@@ -1123,25 +1154,16 @@ async def test_force_refresh_rejects_a_vehicle_data_time_from_the_future(
         manager = _ProgrammableVehicleManager.instances[-1]
         manager.force_vehicle_updates_timestamp = True
         manager.force_vehicle_next_updated_at = future_vehicle_data_at
-        registry = er.async_get(hass)
-        force_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert force_button_id is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
 
         await hass.services.async_call(
             "button",
             "press",
-            {ATTR_ENTITY_ID: force_button_id},
+            {ATTR_ENTITY_ID: surface.force_button_id},
             blocking=True,
         )
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == "unsynchronized"
     assert state.attributes["operation"] == "force_refresh"
     assert state.attributes["message"] == (
@@ -1164,20 +1186,12 @@ async def test_force_refresh_failure_is_terminal_without_claiming_new_data(
         )
         manager = _ProgrammableVehicleManager.instances[-1]
         manager.force_vehicle_error = RuntimeError("synthetic force failure")
-        registry = er.async_get(hass)
-        force_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert force_button_id is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
         observed_stages: list[str] = []
 
         @callback
         def capture_lifecycle(event) -> None:
-            if event.data["entity_id"] == lifecycle_entity_id:
+            if event.data["entity_id"] == surface.lifecycle_entity_id:
                 observed_stages.append(event.data["new_state"].state)
 
         unsubscribe = hass.bus.async_listen(EVENT_STATE_CHANGED, capture_lifecycle)
@@ -1186,14 +1200,13 @@ async def test_force_refresh_failure_is_terminal_without_claiming_new_data(
                 await hass.services.async_call(
                     "button",
                     "press",
-                    {ATTR_ENTITY_ID: force_button_id},
+                    {ATTR_ENTITY_ID: surface.force_button_id},
                     blocking=True,
                 )
         finally:
             unsubscribe()
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert observed_stages == ["sending", "failed"]
     assert state.state == "failed"
     assert state.attributes["operation"] == "force_refresh"
@@ -1217,26 +1230,17 @@ async def test_force_refresh_timeout_does_not_claim_the_request_was_not_executed
         )
         manager = _ProgrammableVehicleManager.instances[-1]
         manager.force_vehicle_error = RequestTimeoutError("synthetic timeout")
-        registry = er.async_get(hass)
-        force_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert force_button_id is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
 
         with pytest.raises(HomeAssistantError, match="confirmation timed out"):
             await hass.services.async_call(
                 "button",
                 "press",
-                {ATTR_ENTITY_ID: force_button_id},
+                {ATTR_ENTITY_ID: surface.force_button_id},
                 blocking=True,
             )
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == "timeout"
     assert state.attributes["operation"] == "force_refresh"
     assert state.attributes["target"] is None
@@ -1264,87 +1268,22 @@ async def test_force_update_service_routes_through_selected_vehicle_lifecycle(
         manager = _ProgrammableVehicleManager.instances[-1]
         manager.force_vehicle_updates_timestamp = True
         manager.force_vehicle_next_updated_at = refreshed_data_at
-        device = dr.async_get(hass).async_get_device(
-            identifiers={(DOMAIN, "vehicle-456")}
-        )
-        registry = er.async_get(hass)
-        selected_lifecycle_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-456_action_status"
-        )
-        other_lifecycle_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert device is not None
-        assert selected_lifecycle_id is not None
-        assert other_lifecycle_id is not None
+        selected = _vehicle_surface(hass, "vehicle-456")
+        other = _vehicle_surface(hass, "vehicle-123")
 
         await hass.services.async_call(
             DOMAIN,
             "force_update",
-            {ATTR_DEVICE_ID: device.id},
+            {ATTR_DEVICE_ID: selected.device_id},
             blocking=True,
         )
 
-    selected_state = hass.states.get(selected_lifecycle_id)
-    other_state = hass.states.get(other_lifecycle_id)
-    assert selected_state is not None
-    assert other_state is not None
+    selected_state = _required_state(hass, selected.lifecycle_entity_id)
+    other_state = _required_state(hass, other.lifecycle_entity_id)
     assert manager.force_vehicle_calls == ["vehicle-456"]
     assert selected_state.state == "synced"
     assert selected_state.attributes["operation"] == "force_refresh"
     assert other_state.state == "idle"
-
-
-async def test_cancelled_force_refresh_is_interrupted_without_claiming_freshness(
-    hass, enable_custom_integrations
-) -> None:
-    """Cancellation leaves an honest terminal record while the worker unwinds."""
-    vehicle_data_at = datetime(2026, 7, 12, 12, tzinfo=timezone.utc)
-    now = datetime(2026, 7, 14, 12, tzinfo=timezone.utc)
-    with patch("homeassistant.util.dt.now", return_value=now):
-        await _setup_entry(
-            hass,
-            region=1,
-            initial_last_updated_at=vehicle_data_at,
-        )
-        manager = _ProgrammableVehicleManager.instances[-1]
-        blocked = Event()
-        release = Event()
-        manager.force_block_started = blocked
-        manager.force_block_release = release
-        registry = er.async_get(hass)
-        force_button_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert force_button_id is not None
-        assert lifecycle_entity_id is not None
-
-        task = hass.async_create_task(
-            hass.services.async_call(
-                "button",
-                "press",
-                {ATTR_ENTITY_ID: force_button_id},
-                blocking=True,
-            )
-        )
-        assert await hass.async_add_executor_job(blocked.wait, 5)
-        sending_state = hass.states.get(lifecycle_entity_id)
-        assert sending_state is not None
-        assert sending_state.state == "sending"
-        task.cancel()
-        release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
-    assert state.state == "interrupted"
-    assert state.attributes["operation"] == "force_refresh"
-    assert state.attributes["target"] is None
-    assert manager.force_vehicle_calls == ["vehicle-123"]
 
 
 async def test_force_refresh_shares_vehicle_gate_without_blocking_other_vehicles(
@@ -1370,38 +1309,26 @@ async def test_force_refresh_shares_vehicle_gate_without_blocking_other_vehicles
         release = Event()
         manager.force_block_started = blocked
         manager.force_block_release = release
-        registry = er.async_get(hass)
-        devices = dr.async_get(hass)
-        first_device = devices.async_get_device(identifiers={(DOMAIN, "vehicle-123")})
-        second_device = devices.async_get_device(identifiers={(DOMAIN, "vehicle-456")})
-        first_force_id = registry.async_get_entity_id(
-            "button", DOMAIN, f"{DOMAIN}_vehicle-123_force_refresh"
-        )
-        second_lifecycle_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-456_action_status"
-        )
-        assert first_device is not None
-        assert second_device is not None
-        assert first_force_id is not None
-        assert second_lifecycle_id is not None
+        first = _vehicle_surface(hass, "vehicle-123")
+        second = _vehicle_surface(hass, "vehicle-456")
 
         force_task = hass.async_create_task(
             hass.services.async_call(
                 "button",
                 "press",
-                {ATTR_ENTITY_ID: first_force_id},
+                {ATTR_ENTITY_ID: first.force_button_id},
                 blocking=True,
             )
         )
         assert await hass.async_add_executor_job(blocked.wait, 5)
 
         for service, data in (
-            ("update", {ATTR_DEVICE_ID: first_device.id}),
-            ("lock", {ATTR_DEVICE_ID: first_device.id}),
+            ("update", {ATTR_DEVICE_ID: first.device_id}),
+            ("lock", {ATTR_DEVICE_ID: first.device_id}),
             (
                 "set_windows",
                 {
-                    ATTR_DEVICE_ID: first_device.id,
+                    ATTR_DEVICE_ID: first.device_id,
                     "flwindow": WINDOW_STATE.CLOSED,
                     "frwindow": WINDOW_STATE.CLOSED,
                     "rlwindow": WINDOW_STATE.CLOSED,
@@ -1420,14 +1347,13 @@ async def test_force_refresh_shares_vehicle_gate_without_blocking_other_vehicles
         await hass.services.async_call(
             DOMAIN,
             "update",
-            {ATTR_DEVICE_ID: second_device.id},
+            {ATTR_DEVICE_ID: second.device_id},
             blocking=True,
         )
         release.set()
         await force_task
 
-    second_state = hass.states.get(second_lifecycle_id)
-    assert second_state is not None
+    second_state = _required_state(hass, second.lifecycle_entity_id)
     assert second_state.state == "completed"
     assert manager.force_vehicle_calls == ["vehicle-123"]
     assert manager.cached_vehicle_calls == ["vehicle-456"]
@@ -1456,21 +1382,13 @@ async def test_force_refresh_is_rejected_while_cache_check_holds_vehicle_gate(
         release = Event()
         manager.refresh_block_started = blocked
         manager.refresh_block_release = release
-        device = dr.async_get(hass).async_get_device(
-            identifiers={(DOMAIN, "vehicle-123")}
-        )
-        registry = er.async_get(hass)
-        lifecycle_entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-        )
-        assert device is not None
-        assert lifecycle_entity_id is not None
+        surface = _vehicle_surface(hass)
 
         cache_task = hass.async_create_task(
             hass.services.async_call(
                 DOMAIN,
                 "update",
-                {ATTR_DEVICE_ID: device.id},
+                {ATTR_DEVICE_ID: surface.device_id},
                 blocking=True,
             )
         )
@@ -1480,15 +1398,14 @@ async def test_force_refresh_is_rejected_while_cache_check_holds_vehicle_gate(
             await hass.services.async_call(
                 DOMAIN,
                 "force_update",
-                {ATTR_DEVICE_ID: device.id},
+                {ATTR_DEVICE_ID: surface.device_id},
                 blocking=True,
             )
 
         release.set()
         await cache_task
 
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, surface.lifecycle_entity_id)
     assert state.state == "completed"
     assert state.attributes["operation"] == "check_cloud_cache"
     assert manager.cached_vehicle_calls == ["vehicle-123"]
@@ -1541,14 +1458,8 @@ async def test_restart_interrupts_persisted_force_refresh_without_replay(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    registry = er.async_get(hass)
-    lifecycle_entity_id = registry.async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_vehicle-123_action_status"
-    )
     reloaded_manager = _ProgrammableVehicleManager.instances[-1]
-    assert lifecycle_entity_id is not None
-    state = hass.states.get(lifecycle_entity_id)
-    assert state is not None
+    state = _required_state(hass, _vehicle_surface(hass).lifecycle_entity_id)
     assert state.state == "interrupted"
     assert state.attributes["operation"] == "force_refresh"
     assert state.attributes["target"] is None

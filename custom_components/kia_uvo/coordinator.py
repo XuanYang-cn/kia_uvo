@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from typing import Any
+from typing import Any, TypeVar, cast
 import datetime as dt
 from datetime import timedelta
 import logging
@@ -76,6 +76,8 @@ from .refresh import (
 from .window_action import WindowActionTarget
 
 _LOGGER = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
@@ -204,6 +206,31 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
         """Return the independent command lock for one vehicle."""
         return self._action_locks.setdefault(vehicle_id, asyncio.Lock())
 
+    async def _async_await_vehicle_step(self, awaitable: Awaitable[_T]) -> _T:
+        """Delay caller cancellation until one external vehicle step has stopped."""
+
+        async def async_capture_outcome() -> tuple[_T | None, BaseException | None]:
+            try:
+                return await awaitable, None
+            except BaseException as err:
+                return None, err
+
+        step = asyncio.create_task(async_capture_outcome())
+        try:
+            result, error = await asyncio.shield(step)
+        except asyncio.CancelledError:
+            while not step.done():
+                try:
+                    await asyncio.shield(step)
+                except asyncio.CancelledError:
+                    continue
+            if not step.cancelled():
+                step.result()
+            raise
+        if error is not None:
+            raise error
+        return cast(_T, result)
+
     @asynccontextmanager
     async def _async_vehicle_action_gate(
         self, vehicle_id: str, error_label: str
@@ -292,10 +319,14 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             vehicle = self.vehicle_manager.vehicles[vehicle_id]
             previous_scan = vehicle.last_scanned_at
             try:
-                await self.async_check_and_refresh_token()
-                await self.hass.async_add_executor_job(
-                    self.vehicle_manager.update_vehicle_with_cached_state,
-                    vehicle_id,
+                await self._async_await_vehicle_step(
+                    self.async_check_and_refresh_token()
+                )
+                await self._async_await_vehicle_step(
+                    self.hass.async_add_executor_job(
+                        self.vehicle_manager.update_vehicle_with_cached_state,
+                        vehicle_id,
+                    )
                 )
             except Exception as err:
                 await self._async_set_vehicle_action_status(
@@ -386,15 +417,19 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator):
             )
             await self._async_set_vehicle_action_status(vehicle_id, status)
             try:
-                await self.async_check_and_refresh_token()
+                await self._async_await_vehicle_step(
+                    self.async_check_and_refresh_token()
+                )
             except Exception as err:
                 await self._async_mark_force_refresh_failed(vehicle_id, status)
                 raise HomeAssistantError(
                     f"Failed to prepare force refresh: {err}"
                 ) from err
             try:
-                await self.hass.async_add_executor_job(
-                    self.vehicle_manager.force_refresh_vehicle_state, vehicle_id
+                await self._async_await_vehicle_step(
+                    self.hass.async_add_executor_job(
+                        self.vehicle_manager.force_refresh_vehicle_state, vehicle_id
+                    )
                 )
             except RequestTimeoutError as err:
                 await self._async_set_vehicle_action_status(
