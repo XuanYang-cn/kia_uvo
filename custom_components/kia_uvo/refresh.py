@@ -90,7 +90,7 @@ class ForceRefreshPolicy:
         eligible_at = vehicle_data_at + self.minimum_vehicle_data_age
         if vehicle_data_at > observed_at:
             reason = ForceRefreshEligibilityReason.VEHICLE_DATA_TIME_IN_FUTURE
-        elif observed_at <= eligible_at:
+        elif observed_at < eligible_at:
             reason = ForceRefreshEligibilityReason.VEHICLE_DATA_FRESH
         elif self._is_quiet_hour(observed_at.hour):
             reason = ForceRefreshEligibilityReason.QUIET_HOURS

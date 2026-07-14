@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from types import SimpleNamespace
@@ -43,6 +43,34 @@ from custom_components.kia_uvo.const import (
     CONF_TOKEN,
     DOMAIN,
 )
+
+
+@dataclass
+class _VehicleStepScript:
+    """Program blocking and failure at one fake vehicle API boundary."""
+
+    _blocks: dict[str, tuple[Event, Event]] = field(default_factory=dict)
+    _errors: dict[str, Exception] = field(default_factory=dict)
+
+    def block(self, vehicle_id: str, started: Event, release: Event) -> None:
+        """Hold one vehicle call until the test releases it."""
+        self._blocks[vehicle_id] = (started, release)
+
+    def fail(self, vehicle_id: str, error: Exception) -> None:
+        """Raise one programmed error after the fake call has done its work."""
+        self._errors[vehicle_id] = error
+
+    def wait(self, vehicle_id: str) -> None:
+        """Apply the programmed blocking boundary for one vehicle."""
+        if block := self._blocks.get(vehicle_id):
+            started, release = block
+            started.set()
+            assert release.wait(timeout=5)
+
+    def raise_if_failed(self, vehicle_id: str) -> None:
+        """Raise the programmed outcome for one vehicle, if any."""
+        if error := self._errors.get(vehicle_id):
+            raise error
 
 
 class _ProgrammableVehicleManager:
@@ -113,18 +141,12 @@ class _ProgrammableVehicleManager:
         self.refresh_block_release: Event | None = None
         self.cached_all_calls = 0
         self.cached_vehicle_calls: list[str] = []
-        self.cached_vehicle_error: Exception | None = None
-        self.cached_vehicle_errors: dict[str, Exception] = {}
-        self.cached_vehicle_blocks: dict[str, tuple[Event, Event]] = {}
+        self.cached_vehicle_step = _VehicleStepScript()
         self.cached_vehicle_next_scanned_at: datetime | None = None
         self.cached_vehicle_updates_scan = True
         self.conditional_force_checks = 0
         self.force_vehicle_calls: list[str] = []
-        self.force_block_started: Event | None = None
-        self.force_block_release: Event | None = None
-        self.force_vehicle_blocks: dict[str, tuple[Event, Event]] = {}
-        self.force_vehicle_error: Exception | None = None
-        self.force_vehicle_errors: dict[str, Exception] = {}
+        self.force_vehicle_step = _VehicleStepScript()
         self.force_vehicle_updates_timestamp = False
         self.force_vehicle_next_updated_at: datetime | None = None
         self.send_error: Exception | None = None
@@ -177,37 +199,17 @@ class _ProgrammableVehicleManager:
 
     def update_vehicle_with_cached_state(self, vehicle_id: str) -> None:
         self.cached_vehicle_calls.append(vehicle_id)
-        if block := self.cached_vehicle_blocks.get(vehicle_id):
-            started, release = block
-            started.set()
-            release.wait(timeout=5)
-        elif self.refresh_block_started is not None:
-            self.refresh_block_started.set()
-            assert self.refresh_block_release is not None
-            self.refresh_block_release.wait(timeout=5)
+        self.cached_vehicle_step.wait(vehicle_id)
         if self.cached_vehicle_updates_scan:
             self.vehicles[vehicle_id].last_scanned_at = (
                 self.cached_vehicle_next_scanned_at or datetime.now(timezone.utc)
             )
-        if error := self.cached_vehicle_errors.get(vehicle_id):
-            raise error
-        if self.cached_vehicle_error is not None:
-            raise self.cached_vehicle_error
+        self.cached_vehicle_step.raise_if_failed(vehicle_id)
 
     def force_refresh_vehicle_state(self, vehicle_id: str) -> None:
         self.force_vehicle_calls.append(vehicle_id)
-        if block := self.force_vehicle_blocks.get(vehicle_id):
-            started, release = block
-            started.set()
-            release.wait(timeout=5)
-        elif self.force_block_started is not None:
-            self.force_block_started.set()
-            assert self.force_block_release is not None
-            self.force_block_release.wait(timeout=5)
-        if error := self.force_vehicle_errors.get(vehicle_id):
-            raise error
-        if self.force_vehicle_error is not None:
-            raise self.force_vehicle_error
+        self.force_vehicle_step.wait(vehicle_id)
+        self.force_vehicle_step.raise_if_failed(vehicle_id)
         if self.force_vehicle_updates_timestamp:
             # The external adapter may return malformed or backward values.
             # Bypass the library's corrective setter so tests can preserve them.
@@ -563,7 +565,9 @@ async def test_cache_check_failure_is_not_completed_when_attempt_time_advances(
     )
     manager = _ProgrammableVehicleManager.instances[-1]
     manager.cached_vehicle_next_scanned_at = attempted_scan
-    manager.cached_vehicle_error = RuntimeError("synthetic cache failure")
+    manager.cached_vehicle_step.fail(
+        "vehicle-123", RuntimeError("synthetic cache failure")
+    )
     surface = _vehicle_surface(hass)
 
     with pytest.raises(HomeAssistantError, match="Failed to check cloud cache"):
@@ -807,14 +811,14 @@ async def test_cancelled_refresh_keeps_vehicle_gate_until_worker_exits(
         blocked = Event()
         release = Event()
         if refresh_kind == "cache":
-            manager.cached_vehicle_blocks["vehicle-123"] = (blocked, release)
-            manager.cached_vehicle_errors["vehicle-123"] = RuntimeError(
-                "synthetic cancelled cache failure"
+            manager.cached_vehicle_step.block("vehicle-123", blocked, release)
+            manager.cached_vehicle_step.fail(
+                "vehicle-123", RuntimeError("synthetic cancelled cache failure")
             )
         else:
-            manager.force_vehicle_blocks["vehicle-123"] = (blocked, release)
-            manager.force_vehicle_errors["vehicle-123"] = RuntimeError(
-                "synthetic cancelled force failure"
+            manager.force_vehicle_step.block("vehicle-123", blocked, release)
+            manager.force_vehicle_step.fail(
+                "vehicle-123", RuntimeError("synthetic cancelled force failure")
             )
 
         first = _vehicle_surface(hass, "vehicle-123")
@@ -961,10 +965,17 @@ async def test_china_ccs2_force_refresh_is_fail_closed_before_network(
             datetime(2026, 7, 16, 12, tzinfo=timezone.utc),
         ),
         (
-            datetime(2026, 7, 13, 12, tzinfo=timezone.utc),
+            datetime(2026, 7, 13, 12, 0, 1, tzinfo=timezone.utc),
             datetime(2026, 7, 14, 12, tzinfo=timezone.utc),
             False,
             "vehicle_data_fresh",
+            datetime(2026, 7, 14, 12, 0, 1, tzinfo=timezone.utc),
+        ),
+        (
+            datetime(2026, 7, 13, 12, tzinfo=timezone.utc),
+            datetime(2026, 7, 14, 12, tzinfo=timezone.utc),
+            True,
+            "eligible",
             datetime(2026, 7, 14, 12, tzinfo=timezone.utc),
         ),
         (
@@ -982,7 +993,7 @@ async def test_china_ccs2_force_refresh_is_fail_closed_before_network(
             datetime(2026, 7, 13, 12, tzinfo=timezone.utc),
         ),
     ],
-    ids=["unknown", "future", "threshold", "stale", "quiet-hours"],
+    ids=["unknown", "future", "fresh", "threshold", "stale", "quiet-hours"],
 )
 async def test_force_refresh_button_exposes_manual_eligibility(
     hass,
@@ -1185,7 +1196,9 @@ async def test_force_refresh_failure_is_terminal_without_claiming_new_data(
             initial_last_updated_at=vehicle_data_at,
         )
         manager = _ProgrammableVehicleManager.instances[-1]
-        manager.force_vehicle_error = RuntimeError("synthetic force failure")
+        manager.force_vehicle_step.fail(
+            "vehicle-123", RuntimeError("synthetic force failure")
+        )
         surface = _vehicle_surface(hass)
         observed_stages: list[str] = []
 
@@ -1229,7 +1242,9 @@ async def test_force_refresh_timeout_does_not_claim_the_request_was_not_executed
             initial_last_updated_at=vehicle_data_at,
         )
         manager = _ProgrammableVehicleManager.instances[-1]
-        manager.force_vehicle_error = RequestTimeoutError("synthetic timeout")
+        manager.force_vehicle_step.fail(
+            "vehicle-123", RequestTimeoutError("synthetic timeout")
+        )
         surface = _vehicle_surface(hass)
 
         with pytest.raises(HomeAssistantError, match="confirmation timed out"):
@@ -1307,8 +1322,7 @@ async def test_force_refresh_shares_vehicle_gate_without_blocking_other_vehicles
         manager.cached_vehicle_next_scanned_at = next_scan
         blocked = Event()
         release = Event()
-        manager.force_block_started = blocked
-        manager.force_block_release = release
+        manager.force_vehicle_step.block("vehicle-123", blocked, release)
         first = _vehicle_surface(hass, "vehicle-123")
         second = _vehicle_surface(hass, "vehicle-456")
 
@@ -1380,8 +1394,7 @@ async def test_force_refresh_is_rejected_while_cache_check_holds_vehicle_gate(
         manager.cached_vehicle_next_scanned_at = next_scan
         blocked = Event()
         release = Event()
-        manager.refresh_block_started = blocked
-        manager.refresh_block_release = release
+        manager.cached_vehicle_step.block("vehicle-123", blocked, release)
         surface = _vehicle_surface(hass)
 
         cache_task = hass.async_create_task(
