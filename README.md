@@ -2,12 +2,13 @@
 
 > [!IMPORTANT]
 > This is a personal audited fork based on upstream `v3.6.0`. Its
-> next audited release is `v3.6.1-cn.5`; it keeps the official API dependency at
-> `4.23.1`, preserves the China Hyundai device-registration compatibility fix,
-> and adds truthful per-vehicle lock, climate, window, cache-check, and manual
-> force-refresh lifecycles. Scheduled polling remains cached-only. A force
-> refresh claims newer vehicle data only when its timestamp advances, and the
-> unverified pinned China CCS2 force path fails closed. See
+> audited release is `v3.6.1-cn.6`; it keeps the official API dependency at
+> `4.23.1`, preserves the China Hyundai device-registration compatibility fix
+> and truthful per-vehicle lock, climate, window, cache-check, and manual
+> force-refresh lifecycles, and corrects that refresh contract across every
+> shipped locale. Scheduled polling remains cached-only. A force refresh claims
+> newer vehicle data only when its timestamp advances, and the unverified pinned
+> China CCS2 force path fails closed. See
 > [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
 > and rollback. Do not install this fork and the upstream HACS repository at the
 > same time because both own the `kia_uvo` domain.

@@ -39,5 +39,6 @@ jobs:
             dist/kia_uvo.zip \
             dist/kia_uvo.zip.sha256 \
             --verify-tag \
+            --target "$GITHUB_SHA" \
             --title "$GITHUB_REF_NAME" \
-            --notes "Audited v3.6.1-cn.5 personal fork based on upstream v3.6.0. Preserves the China device-registration, climate, and window fixes; keeps scheduled polling cached-only; separates safe cloud-cache checks from manual vehicle wake-up; and reports force refresh as synchronized only when the vehicle-data timestamp advances. The pinned China CCS2 force path fails closed because it is not verified. Pins the official hyundai_kia_connect_api at 4.23.1."
+            --notes "Audited v3.6.1-cn.6 personal fork based on upstream v3.6.0. Preserves the China device-registration, climate, window, cache-check, and manual force-refresh lifecycle fixes from cn.5; corrects the manual-threshold, selected-vehicle, 12V/account-limit, and non-realtime refresh contract across every shipped locale; and makes no runtime or entity change. The pinned China CCS2 force path remains fail closed. Pins the official hyundai_kia_connect_api at 4.23.1."

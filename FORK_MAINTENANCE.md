@@ -8,13 +8,11 @@ installed Home Assistant integration in place.
 - Upstream repository: `Hyundai-Kia-Connect/kia_uvo`
 - Audited upstream tag: `v3.6.0`
 - Audited upstream commit: `95ff5bc8bd0faf930349732a7aa8bcbf3193b7ed`
-- Planned fork release branch: `release/v3.6.1-cn.5`
-- Planned fork release tag: `v3.6.1-cn.5`
-- Manifest version: `3.6.1-cn.5`
+- Fork release branch: `release/v3.6.1-cn.6`
+- Fork release tag: `v3.6.1-cn.6`
+- Manifest version: `3.6.1-cn.6`
 - API dependency: official `hyundai_kia_connect_api==4.23.1`
 - HACS release asset: `kia_uvo.zip`
-- Release status: metadata prepared; no `v3.6.1-cn.5` tag, GitHub release,
-  HACS install, or Home Assistant deployment has been created by this commit.
 
 The China Hyundai workaround is intentionally separated from release metadata:
 
@@ -94,21 +92,28 @@ separately reviewed commits:
     threshold inclusive, so a vehicle becomes eligible exactly when its data
     reaches the configured minimum age, while consolidating scripted refresh
     outcomes in the integration-seam tests.
+21. `6e04d8dd38534c271ee48d2f2e4f5395ebd7b219` — correct all eleven remaining
+    shipped locales so the configured value is a manual minimum-data-age
+    threshold, both refresh services require one selected vehicle, and force
+    refresh states its 12V/account-limit cost and non-realtime result honestly.
 
 Together they retain the `kia_uvo` directory, domain, config entry data, unique
 IDs, devices, and existing entity identity. The action-status entity uses a
 stable per-vehicle unique ID without changing prior registry IDs. Climate,
 window, cache, and force operations reuse that entity. The safe cache button is
 the only new registry identity; the existing force button keeps its unique ID.
-For the current one-vehicle Home Assistant baseline, the expected cn.5 delta is
+For the current one-vehicle Home Assistant baseline, the cn.5 runtime delta is
 51 registered entities, 49 enabled and loaded entities, and the same 2
 integration-disabled buttons. Window close can synchronize only from exact
 closed telemetry. Open and vent
 remain `unsynchronized` even when the vehicle reports non-closed because current
 China state cannot distinguish the requested opening amount. Force refresh can
-synchronize only from a trustworthy advancing vehicle-data timestamp. The local
-patch-level version `3.6.1-cn.5` sorts above the upstream `3.6.0` baseline while
-still identifying its China fork lineage.
+synchronize only from a trustworthy advancing vehicle-data timestamp. cn.6
+changes only the manifest version and the reviewed refresh text in eleven
+locale files; it adds no runtime, entity, registry, API, or polling change, so
+the expected live baseline remains 51/49/2. The local patch-level version
+`3.6.1-cn.6` sorts above cn.5 and the upstream `3.6.0` baseline while still
+identifying its China fork lineage.
 
 The pinned API does not expose public hooks for China device registration or
 its inherited window header mismatch. The fork confines `_get_device_id` to
@@ -174,14 +179,15 @@ git cherry-pick \
   f22fd691d6e94c13b7965a25351c1b078f806866 \
   702e964cf94fc2bd9fca7c25fcaf4f2388b4d8cd \
   e5566baa047d4cab4716eaeac39efa2ed74518cb \
-  9a61b4f5ba2f4edb2a892ae5a0b5610d4b1024fe
+  9a61b4f5ba2f4edb2a892ae5a0b5610d4b1024fe \
+  6e04d8dd38534c271ee48d2f2e4f5395ebd7b219
 ```
 
 Then review conflicts against the target API implementation, keep the official
 API dependency pinned to the approved version, assign a distinct manifest
-version, run the complete test/build sequence, and publish a new immutable tag
-and `kia_uvo.zip` asset. Reuse the release workflow and HACS metadata from the
-last audited fork tag only after reviewing their diff.
+version, run the complete test/build sequence, and publish a new policy-frozen
+tag and `kia_uvo.zip` asset. Reuse the release workflow and HACS metadata from
+the last audited fork tag only after reviewing their diff.
 
 Do not upgrade beyond the API version approved by the Home Assistant operations
 repository. In particular, this baseline does not include KiaUvo v3.7.0, API
@@ -189,15 +195,15 @@ repository. In particular, this baseline does not include KiaUvo v3.7.0, API
 
 ## Publish
 
-Push the release branch and create the immutable tag at the reviewed commit.
+Push the release branch and create the policy-frozen tag at the reviewed commit.
 The tag-triggered release workflow reruns verification and creates the GitHub
 release with `kia_uvo.zip` and its SHA-256 file:
 
 ```bash
-git push --set-upstream origin release/v3.6.1-cn.5
-git tag -a v3.6.1-cn.5 -m "KiaUvo v3.6.0 truthful refresh lifecycle 5"
-git push origin v3.6.1-cn.5
-gh release view v3.6.1-cn.5
+git push --set-upstream origin release/v3.6.1-cn.6
+git tag -a v3.6.1-cn.6 -m "KiaUvo v3.6.0 truthful refresh locale contract 6"
+git push origin v3.6.1-cn.6
+gh release view v3.6.1-cn.6
 ```
 
 If the workflow fails after the tag is published, fix the workflow on a new
@@ -209,18 +215,19 @@ test output in the Home Assistant operations repository before migration.
 
 ## Roll back
 
-Keep `v3.6.1-cn.4` immutable as the current installed healthy lifecycle
-baseline until `v3.6.1-cn.5` is separately reviewed, published, installed, and
-validated. To roll back `v3.6.1-cn.5` after a future deployment:
+Keep the policy-frozen `v3.6.1-cn.5` release and a verified external cn.5
+archive as the immediate rollback baseline until cn.6 is installed and
+validated. To roll back `v3.6.1-cn.6` after deployment:
 
 1. Confirm a full Home Assistant backup and an external copy of the currently
    installed integration exist.
-2. In HACS, select `v3.6.1-cn.4` from this fork and redownload it. Do not add the
+2. In HACS, select `v3.6.1-cn.5` from this fork and redownload it. Do not add the
    official repository alongside the fork; only one repository may own the
    `kia_uvo` domain.
 3. Restart Home Assistant and run its configuration check.
-4. Compare against the current baseline: 50 registered entities, 48 loaded
-   entities, 2 integration-disabled buttons, 1 unavailable entity, and 4
-   unknown entities. The action-status entity must remain present and idle.
+4. Compare against the current baseline: 51 registered entities, 49 loaded
+   entities, 2 integration-disabled buttons, 1 unavailable entity, and 5
+   unknown entities. The cache-check button and action-status entity must remain
+   present, and the lifecycle must remain idle.
 5. Inspect KiaUvo logs. Do not execute a real lock, climate, window, or other
    vehicle command merely to prove package rollback.
