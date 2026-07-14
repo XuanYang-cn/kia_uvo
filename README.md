@@ -46,7 +46,7 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 - Multiple cars and accounts are supported. To add additional accounts just go through setup a second time.
 - Reconfigure flow is available from the integration options (change credentials or set PIN).
 - Cached update - checks the manufacturer's cached information every 30 minutes. **Configurable**
-- Manual force refresh becomes eligible only after the configured vehicle-data age threshold; the default is 1440 minutes and is not a daily schedule. **Configurable**
+- Manual force refresh becomes eligible once vehicle data reaches the configured age threshold; the default is 1440 minutes and is not a daily schedule. **Configurable**
 - Manual force refresh is blocked during the configured quiet hours. **Configurable**
 - By default, distance unit is based on HA metric/imperial preference, you need to configure each entity if you would like other units.
 
