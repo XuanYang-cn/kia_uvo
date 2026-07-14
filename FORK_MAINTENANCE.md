@@ -68,7 +68,7 @@ reviewed commits:
 13. `bc4aa13e9f5b50b728aec14cf6c38743deb506a1` — preserve existing China
     token-only callers while supporting the inherited window call shape.
 
-Issue 08 separates safe cache observation from manual vehicle wake-up in three
+Issue 08 separates safe cache observation from manual vehicle wake-up in seven
 separately reviewed commits:
 
 14. `24c02947385dd30c09b6d9310f46fa33e996e36b` — keep every scheduled
@@ -81,6 +81,19 @@ separately reviewed commits:
     button and `force_update` service through the shared per-vehicle gate,
     expose manual eligibility, fail closed for the unverified China CCS2 path,
     and claim `synced` only when the vehicle-data timestamp advances.
+17. `f22fd691d6e94c13b7965a25351c1b078f806866` — centralize refresh timestamp
+    and eligibility semantics in typed domain values, rejecting future cloud or
+    vehicle timestamps as proof that an operation advanced.
+18. `702e964cf94fc2bd9fca7c25fcaf4f2388b4d8cd` — require `update` and
+    `force_update` to resolve one explicit KiaUvo vehicle device instead of
+    inferring a target from account cardinality.
+19. `e5566baa047d4cab4716eaeac39efa2ed74518cb` — keep the per-vehicle action
+    gate held until a cancelled cache or force executor step has actually
+    stopped, including repeated caller cancellation.
+20. `9a61b4f5ba2f4edb2a892ae5a0b5610d4b1024fe` — make the manual freshness
+    threshold inclusive, so a vehicle becomes eligible exactly when its data
+    reaches the configured minimum age, while consolidating scripted refresh
+    outcomes in the integration-seam tests.
 
 Together they retain the `kia_uvo` directory, domain, config entry data, unique
 IDs, devices, and existing entity identity. The action-status entity uses a
@@ -157,7 +170,11 @@ git cherry-pick \
   bc4aa13e9f5b50b728aec14cf6c38743deb506a1 \
   24c02947385dd30c09b6d9310f46fa33e996e36b \
   ad560892c342734e14ef48241168125baf7e7886 \
-  2603edcd3fd32018dd82b7e35f2c8e17c6931bae
+  2603edcd3fd32018dd82b7e35f2c8e17c6931bae \
+  f22fd691d6e94c13b7965a25351c1b078f806866 \
+  702e964cf94fc2bd9fca7c25fcaf4f2388b4d8cd \
+  e5566baa047d4cab4716eaeac39efa2ed74518cb \
+  9a61b4f5ba2f4edb2a892ae5a0b5610d4b1024fe
 ```
 
 Then review conflicts against the target API implementation, keep the official
