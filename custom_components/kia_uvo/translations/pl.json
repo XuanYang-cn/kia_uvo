@@ -77,7 +77,7 @@
         "title": "Hyundai / Kia Connect – Konfiguracja",
         "data": {
           "scan_interval": "Interwał skanowania (min)",
-          "force_refresh": "Interwał wymuszonego odświeżania (min) — ustawienie zbyt niskiej wartości może rozładować akumulator 12V",
+          "force_refresh": "Minimalny wiek danych pojazdu dla ręcznego wymuszonego odświeżenia (min); niższe wartości mogą zwiększyć zużycie akumulatora 12 V i ryzyko uruchomienia limitów konta producenta",
           "no_force_refresh_hour_start": "Godzina początku przerwy w wymuszonym odświeżaniu",
           "no_force_refresh_hour_finish": "Godzina końca przerwy w wymuszonym odświeżaniu",
           "enable_geolocation_entity": "Włącz encję geolokalizacji przy użyciu OpenStreetMap",
@@ -89,11 +89,11 @@
   "services": {
     "force_update": {
       "name": "Wymuś aktualizację",
-      "description": "Wymuś aktualizację danych pojazdu. Wszystkie pojazdy na tym samym koncie co wybrany pojazd zostaną zaktualizowane.",
+      "description": "Wybudź tylko wybrany pojazd i poproś o nowsze dane. Może to zużywać akumulator 12 V, uruchomić limity konta producenta i nie gwarantuje nowszych danych ani danych w czasie rzeczywistym.",
       "fields": {
         "device_id": {
           "name": "Pojazd",
-          "description": "Docelowy pojazd"
+          "description": "Wymagany cel: wybrany pojazd Kia Uvo"
         }
       }
     },
@@ -103,7 +103,7 @@
       "fields": {
         "device_id": {
           "name": "Pojazd",
-          "description": "Docelowy pojazd"
+          "description": "Wymagany cel: wybrany pojazd Kia Uvo"
         }
       }
     },

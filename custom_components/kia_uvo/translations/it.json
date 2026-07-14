@@ -46,7 +46,7 @@
         "title": "Hyundai / Kia Connect - Configurazione",
         "data": {
           "scan_interval": "Intervallo di scansione (min)",
-          "force_refresh": "Intervallo di aggiornamento forzato (min), prestare attenzione impostando un valore troppo basso poiché consuma la batteria da 12 V",
+          "force_refresh": "Età minima dei dati del veicolo per l'aggiornamento forzato manuale (min); valori più bassi possono aumentare il consumo della batteria da 12 V e il rischio di raggiungere i limiti dell'account del produttore",
           "no_force_refresh_hour_start": "Ora di inizio senza aggiornamenti forzati",
           "no_force_refresh_hour_finish": "Ora di fine senza aggiornamenti forzati",
           "enable_geolocation_entity": "Abilita l'entità di geolocalizzazione usando OpenStreetMap",
@@ -58,11 +58,11 @@
   "services": {
     "force_update": {
       "name": "Aggiornamento forzato",
-      "description": "Forza il veicolo a aggiornare i suoi dati. Tutti i veicoli nello stesso account del veicolo selezionato verranno aggiornati.",
+      "description": "Riattiva solo il veicolo selezionato e richiedi dati più recenti. Questa operazione può consumare la batteria da 12 V, attivare i limiti dell'account del produttore e non garantisce dati più recenti o in tempo reale.",
       "fields": {
         "device_id": {
           "name": "Veicolo",
-          "description": "Veicolo di destinazione"
+          "description": "Destinazione obbligatoria: veicolo Kia Uvo selezionato"
         }
       }
     },
@@ -72,7 +72,7 @@
       "fields": {
         "device_id": {
           "name": "Veicolo",
-          "description": "Veicolo di destinazione"
+          "description": "Destinazione obbligatoria: veicolo Kia Uvo selezionato"
         }
       }
     },

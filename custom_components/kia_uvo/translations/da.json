@@ -46,7 +46,7 @@
         "title": "Hyundai / Kia Connect - Konfiguration",
         "data": {
           "scan_interval": "Scaninterval (min)",
-          "force_refresh": "Tving opdateringsinterval (min). Brug med forsigtighed, da det forbruger 12V-batteriet",
+          "force_refresh": "Mindste alder på køretøjsdata for manuel tvangsopdatering (min.); lavere værdier kan øge forbruget af 12 V-batteriet og risikoen for at ramme producentens kontogrænser",
           "no_force_refresh_hour_start": "Ingen tvangsopdatering starttidspunkt",
           "no_force_refresh_hour_finish": "Ingen tvangsopdatering sluttidspunkt",
           "enable_geolocation_entity": "Aktivér geolokation ved hjælp af OpenStreetMap",
@@ -58,11 +58,11 @@
   "services": {
     "force_update": {
       "name": "Tving opdatering",
-      "description": "Tving dit køretøj til at opdatere sine data. Alle køretøjer på samme konto som det valgte køretøj vil blive opdateret.",
+      "description": "Væk kun det valgte køretøj, og anmod om nyere data. Dette kan belaste 12 V-batteriet, udløse producentens kontogrænser og garanterer ikke nyere data eller data i realtid.",
       "fields": {
         "device_id": {
           "name": "Køretøj",
-          "description": "Målrettet køretøj"
+          "description": "Påkrævet mål: det valgte Kia Uvo-køretøj"
         }
       }
     },
@@ -72,7 +72,7 @@
       "fields": {
         "device_id": {
           "name": "Køretøj",
-          "description": "Målrettet køretøj"
+          "description": "Påkrævet mål: det valgte Kia Uvo-køretøj"
         }
       }
     },
