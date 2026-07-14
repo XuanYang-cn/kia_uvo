@@ -46,7 +46,7 @@
         "title": "Hyundai / Kia Connect - Beállítások",
         "data": {
           "scan_interval": "Frissítési időköz (perc)",
-          "force_refresh": "Kényszerített frissítési időköz (perc)",
+          "force_refresh": "A járműadatok minimális kora kézi kényszerített frissítéshez (perc); az alacsonyabb értékek növelhetik a 12 V-os akkumulátor használatát és a gyártói fiókkorlátok elérésének kockázatát",
           "no_force_refresh_hour_start": "Kényszerített frissítés mentes időszak kezdete (óra)",
           "no_force_refresh_hour_finish": "Kényszerített frissítés mentes időszak vége (óra)",
           "enable_geolocation_entity": "A földrajzi helymeghatározási entitás engedélyezése az OpenStreetMap segítségével",
@@ -58,11 +58,11 @@
   "services": {
     "force_update": {
       "name": "Kényszerített frissítés",
-      "description": "Kényszerítse járművét az adatok frissítésére. A kiválasztott járművel azonos fiókban lévő összes jármű frissítésre kerül.",
+      "description": "Csak a kiválasztott járművet ébressze fel, és kérjen újabb adatokat. Ez igénybe veheti a 12 V-os akkumulátort, aktiválhatja a gyártói fiókkorlátokat, és nem garantál újabb vagy valós idejű adatokat.",
       "fields": {
         "device_id": {
           "name": "Jármű",
-          "description": "Válassza ki melyik jármű adatait szeretné kényszerítetten frissíteni"
+          "description": "Kötelező cél: a kiválasztott Kia Uvo jármű"
         }
       }
     },
@@ -72,7 +72,7 @@
       "fields": {
         "device_id": {
           "name": "Jármű",
-          "description": "Válassza ki melyik jármű adatait szeretné frissíteni"
+          "description": "Kötelező cél: a kiválasztott Kia Uvo jármű"
         },
         "duration": {
           "name": "Időtartam",

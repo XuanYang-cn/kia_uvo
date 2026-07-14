@@ -46,7 +46,7 @@
         "title": "Hyundai / Kia Connect - Instellingen",
         "data": {
           "scan_interval": "Scan Interval (min)",
-          "force_refresh": "Forceer Refresh Interval (min)",
+          "force_refresh": "Minimale ouderdom van voertuiggegevens voor handmatig geforceerd vernieuwen (min); lagere waarden kunnen het gebruik van de 12V-accu en het risico op accountlimieten van de fabrikant verhogen",
           "no_force_refresh_hour_start": "Force Refresh niet toelaten na (begin-uur)",
           "no_force_refresh_hour_finish": "Force Refresh weer toelaten na (eind-uur",
           "enable_geolocation_entity": "Schakel Geolocation Entity m.b.v. OpenStreetMap in",
@@ -58,11 +58,11 @@
   "services": {
     "force_update": {
       "name": "Forceer update",
-      "description": "Forceer dat de data van je voertuig wordt bijgewerkt. Alle voertuigen op hetzelfde account als het geselecteerde voertuig zullen worden bijgewerkt.",
+      "description": "Maak alleen het geselecteerde voertuig wakker en vraag nieuwere gegevens op. Dit kan de 12V-accu belasten, accountlimieten van de fabrikant activeren en garandeert geen nieuwere of realtime gegevens.",
       "fields": {
         "device_id": {
           "name": "Voertuig",
-          "description": "Gewenste voertuig"
+          "description": "Verplicht doel: geselecteerd Kia Uvo-voertuig"
         }
       }
     },
@@ -72,7 +72,7 @@
       "fields": {
         "device_id": {
           "name": "Voertuig",
-          "description": "Gewenste voertuig"
+          "description": "Verplicht doel: geselecteerd Kia Uvo-voertuig"
         }
       }
     },
