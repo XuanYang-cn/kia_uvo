@@ -1,12 +1,13 @@
 <img src="https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.kia_uvo.total">
 
 > [!IMPORTANT]
-> This is a personal audited fork based on upstream `v3.6.0`. Its
-> audited release is `v3.6.1-cn.6`; it keeps the official API dependency at
-> `4.23.1`, preserves the China Hyundai device-registration compatibility fix
+> This is a personal audited fork based on upstream `v3.8.1`. Its
+> audited release is `v3.8.2-cn.1`; it keeps the official API dependency at
+> `4.25.5`, preserves the China Hyundai device-registration compatibility fix
 > and truthful per-vehicle lock, climate, window, cache-check, and manual
-> force-refresh lifecycles, and corrects that refresh contract across every
-> shipped locale. Scheduled polling remains cached-only. A force refresh claims
+> force-refresh lifecycles, repairs legacy China token refresh, and corrects the
+> refresh contract across every shipped locale. Scheduled polling remains
+> cached-only. A force refresh claims
 > newer vehicle data only when its timestamp advances, and the unverified pinned
 > China CCS2 force path fails closed. See
 > [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) for provenance, tests, publishing,
@@ -171,12 +172,12 @@ These can be accessed via Developer Tools > Actions, or called from automations.
 | Start / Stop Valet Mode       | ✖   | ✔                 | ✖   | ✖       | ✖           | ✖           | ✖            |       | ✖      |
 | Set Navigation _(WIP)_        |     | ✔                 |     |         |             |             |              |       |        |
 
-¹ The cn.4 fork fixes the pinned client's China header-call mismatch and tests
+¹ The fork fixes the pinned client's China header-call mismatch and tests
 the exact request offline. No China vehicle command has been used to verify the
 backend's partial-window `null` behavior. Current China state is boolean, so a
 reported non-closed window cannot distinguish vent from fully open.
 
-² The cn.5 fork fails closed for China CCS2 vehicles because the pinned API's
+² The fork fails closed for China CCS2 vehicles because the pinned API's
 trigger, poll, freshness-check, and apply sequence has not been verified. It
 does not implement the unreleased CCS2 adapter or call a vehicle during tests.
 

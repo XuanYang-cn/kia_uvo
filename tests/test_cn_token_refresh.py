@@ -73,8 +73,8 @@ class _ChinaAuthSession:
             self.token_grants.append("refresh_token")
             if (
                 self.refresh_response is not None
-                and "redirect_uri=https%3A%2F%2Fwww.getpostman.com"
-                "%2Foauth2%2Fcallback" in data
+                and "redirect_uri=https%3A%2F%2Fwww.getpostman.com%2Foauth2%2Fcallback"
+                in data
             ):
                 return _Response(self.refresh_response)
             return _Response(

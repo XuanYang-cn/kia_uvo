@@ -83,9 +83,7 @@ class ChinaHyundaiTokenCompatibility:
                 data=urlencode(
                     {
                         "grant_type": "refresh_token",
-                        "redirect_uri": (
-                            "https://www.getpostman.com/oauth2/callback"
-                        ),
+                        "redirect_uri": ("https://www.getpostman.com/oauth2/callback"),
                         "refresh_token": token.refresh_token,
                     }
                 ),
@@ -100,9 +98,7 @@ class ChinaHyundaiTokenCompatibility:
             ).json()
             token_type = str(response["token_type"])
             access_token = f"{token_type} {response['access_token']}"
-            refresh_token = str(
-                response.get("refresh_token", token.refresh_token)
-            )
+            refresh_token = str(response.get("refresh_token", token.refresh_token))
             expires_in = int(response.get("expires_in", 86400))
         except (KeyError, TypeError, ValueError):
             return self._login_with_existing_device(token)
